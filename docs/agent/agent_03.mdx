@@ -1,0 +1,399 @@
+---
+title: '文本切割与知识库'
+description: '读取 PDF / Word / MD / TXT / JSON，按格式选择切分策略，向量化后存入 pgvector，搭建可检索的知识库'
+category: 'Agent'
+tags: 'LLM,Vector,RAG,LangChain'
+date: '2026-11-30'
+readTime: '20 分钟'
+author: 'Gin'
+IS_SHOW: TRUE
+---
+
+## 整体流程
+
+搭建知识库，本质上是把一堆文件变成"可以按语义搜索的文本块"：
+
+~~~text
+文件(PDF/Word/MD/TXT/JSON) → 读取文本 → 切分成块 → 向量化 → 存入 pgvector → 检索
+~~~
+
+这篇文章按这个顺序走一遍。其中最容易被忽略、但对效果影响最大的是**切分**这一步。
+
+先安装依赖：
+
+~~~bash
+pip install pypdf python-docx langchain-core langchain-text-splitters langchain-ollama "psycopg[binary]"
+
+# 语义切分用到，可选
+pip install langchain-experimental
+~~~
+
+注意 Word 要装的是 `python-docx`，不是 `docx`。另外数据库需要提前安装好 pgvector 扩展。
+
+## 读取不同格式文件的文本
+
+<Tabs defaultValue="pdf">
+  <TabsList>
+    <TabsTrigger value="pdf">pdf</TabsTrigger>
+    <TabsTrigger value="word">word</TabsTrigger>
+    <TabsTrigger value="txt">txt / md</TabsTrigger>
+    <TabsTrigger value="json">json</TabsTrigger>
+  </TabsList>
+  <TabsContent value="pdf">
+
+~~~py
+from pypdf import PdfReader
+
+# 1. 创建阅读器对象
+reader = PdfReader(r"example.pdf")
+
+# 2. 获取页数
+print(len(reader.pages))
+
+# 3. 逐页提取文本（索引从 0 开始），页码留作 metadata
+for i, page in enumerate(reader.pages):
+    text = page.extract_text() or ""   # 扫描件提取不到文字，会得到空字符串
+    print(i + 1, len(text))
+~~~
+
+  </TabsContent>
+  <TabsContent value="word">
+
+~~~py
+from docx import Document
+
+doc = Document(r"example.docx")
+
+# 1. 读取所有段落
+paragraphs = [p.text for p in doc.paragraphs if p.text.strip()]
+
+# 2. 读取所有表格（每行的单元格用 " | " 连起来）
+table_rows = []
+for table in doc.tables:
+    for row in table.rows:
+        table_rows.append(" | ".join(cell.text.strip() for cell in row.cells))
+
+text = "\n".join(paragraphs + table_rows)
+~~~
+
+这种读法会丢失"表格在文档中的位置"，表格内容统一追加在段落之后。对知识库来说通常够用，要保留顺序需要遍历文档的底层 XML。
+
+  </TabsContent>
+  <TabsContent value="txt">
+
+~~~py
+# 一定要写 encoding，Windows 默认是 GBK，读 UTF-8 文件会乱码或报错
+with open(r"example.txt", "r", encoding="utf-8") as f:
+    content = f.read()
+~~~
+
+Markdown 就是纯文本，读法完全一样。
+
+  </TabsContent>
+  <TabsContent value="json">
+
+~~~py
+import json
+
+with open(r"example.json", "r", encoding="utf-8") as f:
+    data = json.load(f)   # 得到 dict 或 list，后面交给 JSON 专用切分器
+~~~
+
+  </TabsContent>
+</Tabs>
+
+## 文本切分
+
+读出来的文本不能整篇直接丢进向量库，要先切成块，原因有两个：
+
+1. 向量化模型对输入长度有上限，太长的文本放不进去。
+2. 块越大，里面混进的无关内容越多，检索的精度就越低。
+
+所以切块要在**检索精准度**和**语义完整度**之间做取舍：
+
+- chunk 越大，噪音越多，语义越不精准，检索精度低；但语义更完整
+- chunk 越小，噪音越少，语义越精准，检索精度高；但语义更容易被切碎
+
+### 常见的切分策略
+
+| 策略 | 怎么切 | 👍 优点 | 👎 缺点 | 适合场景 |
+| ---- | ---- | ---- | ---- | ---- |
+| **固定长度** | 按字符数或 Token 数，到点就断 | 简单、速度快，结果可预期 | 容易拦腰截断句子，破坏语义；也可能切出过大块 | 日志、代码这类对语义不敏感的文本；也可作为效果对比基线 |
+| **递归切分** | 按分隔符优先级依次尝试（段落 → 句子 → 标点 → 字符），切到尺寸达标为止 | 顺着文档自然结构切，语义相对完整，块大小灵活 | 文本缺少规范分隔符时，效果明显下滑 | **默认首选**，适合报告、文章等大多数规整文档 |
+| **语义切分** | 用 embedding 计算相邻句子的相似度，在相似度骤降的话题转折处切分 | 块内语义连贯性最好，切分质量高 | 需要额外调用 embedding，成本更高；效果依赖向量模型 | 语义完整性要求高的场景：学术论文、法律文件 |
+| **结构感知** | 读取文档自带结构（Markdown / HTML 标题）划分逻辑块 | 和文档原有组织对齐，边界清晰准确 | 依赖规范格式，没有结构标记时失效 | Markdown、网页等结构清晰的文档 |
+| **滑动窗口** | 固定窗口大小，相邻块设置重叠（例如 20%） | 前后文衔接紧密，避免边界信息丢失 | 重复内容多，占用更多存储与算力 | 一般不单独使用，常叠加在其他策略之上 |
+
+### 用 LangChain 实现
+
+这五种策略 LangChain 都有现成的类，不需要手写：
+
+~~~py
+from langchain_text_splitters import (
+    CharacterTextSplitter,
+    RecursiveCharacterTextSplitter,
+    MarkdownHeaderTextSplitter,
+)
+
+# 1. 固定长度
+fixed = CharacterTextSplitter(
+    separator="",       # 空字符串：任意位置都可以断开
+    chunk_size=200,     # 每块最大 200 字符
+    chunk_overlap=40,   # 相邻块重叠 40 字符
+)
+fixed_chunks = fixed.split_text(text)
+
+# 2 + 5. 递归切分 + 滑动窗口（chunk_overlap 就是窗口重叠）
+recursive = RecursiveCharacterTextSplitter(
+    chunk_size=600,
+    chunk_overlap=80,
+    # 中文要把中文标点加进分隔符，否则只会按换行和空格切
+    separators=["\n\n", "\n", "。", "！", "？", "；", "，", " ", ""],
+)
+recursive_chunks = recursive.split_text(text)
+
+# 4. 结构感知（返回的是带标题 metadata 的 Document 列表，不是字符串）
+md = MarkdownHeaderTextSplitter(
+    headers_to_split_on=[("#", "h1"), ("##", "h2"), ("###", "h3")],
+    strip_headers=False,   # 切出的文本是否保留标题
+)
+md_chunks = md.split_text(md_text)
+~~~
+
+语义切分需要额外安装 `langchain-experimental`，并传入一个 Embeddings 对象：
+
+~~~py
+from langchain_experimental.text_splitter import SemanticChunker
+from langchain_ollama import OllamaEmbeddings
+
+embeddings = OllamaEmbeddings(model="paraphrase-multilingual")
+
+semantic = SemanticChunker(
+    embeddings,
+    # 默认只按英文的 . ? ! 断句，中文必须改成包含中文标点的正则
+    sentence_split_regex=r"(?<=[。！？.!?])\s*",
+)
+semantic_chunks = semantic.split_text(text)
+~~~
+
+语义切分有两点要留意：
+
+- 它要为每个句子算 embedding，文档一大，耗时和成本明显高于其他几种。
+- 它的部分版本依赖已经停止维护的 `langchain-community`，运行时可能看到 DeprecationWarning。
+
+## 按文件格式选策略
+
+格式不同，天然结构不同，切法也应该不同：
+
+| 格式 | 读取方式 | 推荐切分 | 说明 |
+| ---- | ---- | ---- | ---- |
+| TXT | `open()` 读文本 | 递归切分 | 没有结构信息，靠分隔符 |
+| Word | `python-docx` 读段落和表格 | 递归切分 | 段落边界已经比较清晰 |
+| PDF | `pypdf` 按页读取 | 递归切分 | 页码放进 metadata，方便标注出处 |
+| Markdown | 直接读文本 | 先按标题切，再递归切长段 | 标题层级保存在 metadata 里 |
+| JSON | `json.load` | `RecursiveJsonSplitter` | 按结构切，不会把键值对从中间截断 |
+
+几个经验值（需要用自己的真实问题评估后再微调）：
+
+- 中文问答场景，chunk_size 取 400 到 800 字符，overlap 取 10% 到 15% 左右。
+- PDF 是最大的坑：双栏、表格、页眉页脚、扫描件，`pypdf` 都处理不好。对质量要求高时，可以先用专门的解析工具转成 Markdown，再按 Markdown 切。
+- 语义切分先不急着上，用上面的对比脚本比较一下，差别不明显就不值得多花成本。
+
+## 统一的读取与切分函数
+
+把读取和切分合并成一个函数，输入文件路径，输出带 metadata 的 `Document` 列表。这里的 `Document` 只是个容器：文本放 `page_content`，来源、页码、标题层级放 `metadata`，这样检索出结果后才知道它出自哪里。
+
+~~~py
+import json
+from pathlib import Path
+
+from docx import Document as DocxDocument
+from langchain_core.documents import Document
+from langchain_text_splitters import (
+    MarkdownHeaderTextSplitter,
+    RecursiveCharacterTextSplitter,
+    RecursiveJsonSplitter,
+)
+from pypdf import PdfReader
+
+text_splitter = RecursiveCharacterTextSplitter(
+    chunk_size=600,
+    chunk_overlap=80,
+    separators=["\n\n", "\n", "。", "！", "？", "；", "，", " ", ""],
+)
+md_splitter = MarkdownHeaderTextSplitter(
+    headers_to_split_on=[("#", "h1"), ("##", "h2"), ("###", "h3")],
+    strip_headers=False,
+)
+json_splitter = RecursiveJsonSplitter(max_chunk_size=500)
+
+
+def load_and_split(path: str) -> list[Document]:
+    p = Path(path)
+    suffix = p.suffix.lower()
+    base_meta = {"source": p.name}
+
+    if suffix == ".pdf":
+        reader = PdfReader(str(p))
+        pages = [
+            Document(
+                page_content=page.extract_text() or "",
+                metadata={**base_meta, "page": i + 1},
+            )
+            for i, page in enumerate(reader.pages)
+        ]
+        return text_splitter.split_documents(pages)
+
+    if suffix == ".docx":
+        doc = DocxDocument(str(p))
+        paragraphs = [x.text for x in doc.paragraphs if x.text.strip()]
+        rows = [
+            " | ".join(c.text.strip() for c in row.cells)
+            for table in doc.tables
+            for row in table.rows
+        ]
+        text = "\n".join(paragraphs + rows)
+        return text_splitter.create_documents([text], metadatas=[base_meta])
+
+    if suffix == ".md":
+        text = p.read_text(encoding="utf-8")
+        sections = md_splitter.split_text(text)        # 先按标题切
+        for s in sections:
+            s.metadata.update(base_meta)
+        return text_splitter.split_documents(sections)  # 过长的段再递归切
+
+    if suffix == ".txt":
+        text = p.read_text(encoding="utf-8")
+        return text_splitter.create_documents([text], metadatas=[base_meta])
+
+    if suffix == ".json":
+        data = json.loads(p.read_text(encoding="utf-8"))
+        # convert_lists=True：把列表转成字典后再切，避免出现超过上限的大块
+        pieces = json_splitter.split_text(json_data=data, convert_lists=True)
+        return [
+            Document(
+                # 重新 dumps 一次，保证中文以原文保存，而不是 \uXXXX 转义
+                page_content=json.dumps(json.loads(piece), ensure_ascii=False),
+                metadata=base_meta,
+            )
+            for piece in pieces
+        ]
+
+    raise ValueError(f"暂不支持的文件格式: {suffix}")
+~~~
+
+## 向量化并存入 pgvector
+
+### 建表
+
+~~~sql
+CREATE EXTENSION IF NOT EXISTS vector;
+
+CREATE TABLE IF NOT EXISTS knowledge_chunks (
+    id          BIGSERIAL PRIMARY KEY,
+    source      TEXT NOT NULL,        -- 来源文件名
+    chunk_index INT  NOT NULL,        -- 在该文件中的块序号
+    content     TEXT NOT NULL,        -- 文本块原文
+    metadata    JSONB,                -- 页码、标题层级等
+    embedding   vector(768)           -- 维度必须和 embedding 模型一致
+);
+~~~
+
+`vector(768)` 里的数字要和你用的 embedding 模型输出维度一致。不确定的话，先调用一次模型，看返回向量的长度：
+
+~~~py
+from langchain_ollama import OllamaEmbeddings
+
+embeddings = OllamaEmbeddings(model="paraphrase-multilingual")  # 需要先 ollama pull
+dim = len(embeddings.embed_query("测试"))
+print(dim)
+~~~
+
+### 批量入库
+
+每批 100 块向量化后一起写入，减少请求次数：
+
+~~~py
+import json
+import psycopg
+
+conn = psycopg.connect("postgresql://用户名:密码@localhost:5432/数据库名")
+
+def ingest(path: str, batch_size: int = 100):
+    chunks = load_and_split(path)
+
+    for start in range(0, len(chunks), batch_size):
+        batch = chunks[start:start + batch_size]
+        vectors = embeddings.embed_documents([d.page_content for d in batch])
+
+        rows = [
+            (
+                d.metadata.get("source"),
+                start + offset,
+                d.page_content,
+                json.dumps(d.metadata, ensure_ascii=False),
+                str(vec),   # 列表转成 '[0.1, 0.2, ...]'，pgvector 能直接识别
+            )
+            for offset, (d, vec) in enumerate(zip(batch, vectors))
+        ]
+
+        with conn.cursor() as cur:
+            cur.executemany(
+                """
+                INSERT INTO knowledge_chunks
+                    (source, chunk_index, content, metadata, embedding)
+                VALUES (%s, %s, %s, %s::jsonb, %s::vector)
+                """,
+                rows,
+            )
+        conn.commit()
+
+    print(f"{path}: 共写入 {len(chunks)} 块")
+
+ingest("example.pdf")
+~~~
+
+### 检索
+
+`<=>` 是余弦距离，越小越相似，用 `1 - 距离` 就是相似度：
+
+~~~py
+def search(query: str, k: int = 5):
+    qvec = str(embeddings.embed_query(query))
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT content, metadata, 1 - (embedding <=> %s::vector) AS score
+            FROM knowledge_chunks
+            ORDER BY embedding <=> %s::vector
+            LIMIT %s
+            """,
+            (qvec, qvec, k),
+        )
+        return cur.fetchall()
+
+for content, meta, score in search("这份文档讲了什么"):
+    print(f"{score:.3f}", meta.get("source"), content[:60])
+~~~
+
+数据量大了以后，可以给向量列建索引加速检索（几千条以内不建也很快）：
+
+~~~sql
+CREATE INDEX ON knowledge_chunks USING hnsw (embedding vector_cosine_ops);
+~~~
+
+## 小结
+
+- **格式决定切法**：MD 和 JSON 有天然结构，按结构切；TXT、Word、PDF 用递归切分，并把中文标点加进分隔符。
+- **metadata 一定要留**：来源、页码、标题层级不影响向量本身，但决定了检索结果能不能标注出处，事后补需要重新入库。
+- **chunk_size 别纠结**：先用经验值跑通，再用真实问题评估召回效果，有问题再调。
+- **语义切分按需上**：成本高，先和递归切分对比，效果没有明显差距就不必使用。
+- **框架会变**：LangChain 的社区加载器包已经停止维护，所以文件读取这一层我用的是 `pypdf`、`python-docx` 这些底层库，再包装成 `Document`，更稳定。
+
+## 参考资料
+
+- [LangChain：Recursive 文本切分](https://docs.langchain.com/oss/python/integrations/splitters/recursive_text_splitter)
+- [LangChain：Markdown 标题切分](https://docs.langchain.com/oss/python/integrations/splitters/markdown_header_metadata_splitter)
+- [LangChain：JSON 切分](https://docs.langchain.com/oss/python/integrations/splitters/recursive_json_splitter)
+- [LangChain：语义切分 SemanticChunker](https://python.langchain.com/docs/how_to/semantic-chunker)
+- [LangChain：OllamaEmbeddings](https://docs.langchain.com/oss/python/integrations/embeddings/ollama)

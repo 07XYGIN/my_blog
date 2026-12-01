@@ -227,20 +227,21 @@ insert()
 ### 查询最相近的内容
 
 ~~~py
-def search(query, k=3):
+def search(query, k=3, max_distance: float = 0.2):
     qvec = embed(query)
     with psycopg.connect(CONN_STR) as conn:
         register_vector(conn)
         with conn.cursor() as cur:
-            # SQL 里有两个 %s，所以参数元组传两次
             cur.execute(
                 """
-                select id, content, embedding <=> %s as cos_distance
-                from vector_learn
-                order by embedding <=> %s
-                limit %s
+                SELECT id, content, embedding <=> %s AS cos_distance
+                  FROM vector_learn
+                  WHERE embedding <=> %s 
+                      < %s
+                  ORDER BY embedding <=> %s
+                      LIMIT %s;
                 """,
-                (qvec, qvec, k),
+                (qvec,qvec, qvec, k),
             )
             return cur.fetchall()
 

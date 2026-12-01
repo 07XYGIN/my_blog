@@ -570,6 +570,7 @@ button { font: inherit; }
   min-height: 32px;
   height: auto;
   white-space: normal;
+  width: 100px;
 }
 .prose-content .mdx-code-tabs [data-slot="tabs-list"] {
   flex-wrap: nowrap;

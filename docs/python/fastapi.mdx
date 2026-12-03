@@ -1,5 +1,5 @@
 ---
-title: 'FastAPI：异步数据库与 JWT 登录'
+title: 'FastAPI'
 description: '从项目结构、数据库和模型，到 JWT、依赖注入、路由与错误处理的完整示例。'
 category: 'Python'
 tags: 'FastAPI,JWT,SQLAlchemy'
@@ -11,469 +11,224 @@ IS_SHOW: true
 
 [FastAPI 官方文档(点击进入)](https://fastapi.tiangolo.com/zh/tutorial/first-steps/)
 
-本文采用 Python 3.10+、Pydantic 2、SQLAlchemy 2 和 PyJWT。数据库使用 MySQL 8；[SQLAlchemy 异步 ORM 实践](/blog/sqlalchemy) 使用 PostgreSQL，二者的驱动、连接串和日期类型需要按数据库选择，不能原样互换。按文末目录创建文件，并为 Python 包目录添加 `__init__.py`。
-
-## 核心基础设施
-
-### 依赖与启动
-
-<Steps>
-  <Step title="安装依赖">
-    使用 `uv` 安装 FastAPI、数据库与认证相关依赖：
-
-    ```bash
-    # 数据库使用 MySQL（异步驱动 aiomysql）；cryptography 用于 MySQL 8 默认的认证方式
-    uv add "fastapi[all]" "uvicorn[standard]" "sqlalchemy[asyncio]>=2,<3" aiomysql cryptography
-    uv add pydantic-settings email-validator "pwdlib[argon2]" pyjwt python-multipart
-    ```
-  </Step>
-  <Step title="启动开发服务">
-    ```bash
-    uv run uvicorn app.main:app --host 127.0.0.1 --port 8000 --use-colors --reload
-    ```
-  </Step>
-  <Step title="打开接口文档">
-    启动后访问下方任一入口：
-
-    <Tabs defaultValue="swagger">
-      <TabsList>
-        <TabsTrigger value="swagger">Swagger</TabsTrigger>
-        <TabsTrigger value="redoc">ReDoc</TabsTrigger>
-        <TabsTrigger value="openapi">OpenAPI JSON</TabsTrigger>
-      </TabsList>
-      <TabsContent value="swagger">`http://127.0.0.1:8000/docs`</TabsContent>
-      <TabsContent value="redoc">`http://127.0.0.1:8000/redoc`</TabsContent>
-      <TabsContent value="openapi">`http://127.0.0.1:8000/openapi.json`</TabsContent>
-    </Tabs>
-  </Step>
-</Steps>
-
-### 配置
-
-```python title="app/core/config.py" showLineNumbers
-class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")
-
-    # 数据库相关配置
-    DB_HOST: str = "127.0.0.1"
-    DB_PORT: int = 3306
-    DB_USER: str
-    DB_PASSWORD: SecretStr
-    DB_NAME: str = "gin"
-
-    # jwt 相关配置
-    JWT_SECRET_KEY: str = Field(min_length=32)
-    JWT_ALGORITHM: str = "HS256"
-    JWT_EXPIRE_MINUTES: int = 60 * 24
-
-    @property
-    def DATABASE_URL(self) -> URL:
-        return URL.create(
-            "mysql+aiomysql",
-            username=self.DB_USER,
-            password=self.DB_PASSWORD.get_secret_value(),
-            host=self.DB_HOST,
-            port=self.DB_PORT,
-            database=self.DB_NAME,
-            query={"charset": "utf8mb4"},
-        )
-
-@lru_cache
-def get_settings() -> Settings:
-    return Settings()
-
-settings = get_settings()
-```
-
-`DB_USER`、`DB_PASSWORD` 与 `JWT_SECRET_KEY` 必须通过环境变量或 `.env` 提供，缺少配置时启动会报校验错误。用 `uv run python -c "import secrets; print(secrets.token_urlsafe(48))"` 在本地生成 JWT 密钥，填写到 `.env`，并将 `.env` 加入 `.gitignore`。`URL.create` 接受原始密码，会处理连接 URL 中的特殊字符。
-
-### 数据库
-
-```python title="app/core/database.py" showLineNumbers
-# 创建连接
-engine = create_async_engine(
-    settings.DATABASE_URL,
-    echo=True,  # 允许打印 SQL 日志，生产环境建议关闭
-    pool_pre_ping=True,
-    pool_recycle=3600,
-)
-
-# 创建会话
-SessionLocal = async_sessionmaker(
-    bind=engine,
-    class_=AsyncSession,
-    expire_on_commit=False,
-)
-
-# ORM 的基类
-class Base(DeclarativeBase):
-    pass
-
-# 依赖注入的入口
-async def get_db() -> AsyncGenerator[AsyncSession, None]:
-    async with SessionLocal() as session:
-        yield session
-```
-
-### 实体类
-
-```python title="app/models/user.py" showLineNumbers
-def utc_now() -> datetime:
-    return datetime.now(timezone.utc).replace(tzinfo=None) # MySQL DATETIME 约定保存 UTC
-
-class User(Base):
-    __tablename__ = "users"
-
-    id: Mapped[int] = mapped_column(primary_key=True)
-    email: Mapped[str] = mapped_column(String(255), unique=True, index=True)
-    hashed_password: Mapped[str] = mapped_column(String(255))
-    is_active: Mapped[bool] = mapped_column(default=True)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(),
-        default=utc_now,
-    )
-```
-
-MySQL 的 `DATETIME` 不保存时区，这里约定数据库中的无时区时间均为 UTC；向 API 输出时应显式附上 UTC 时区或 `Z`。PostgreSQL 可使用 `DateTime(timezone=True)` 存储时间点，见数据库差异参考。
-
-## 认证与安全
-
-### 密码与 JWT
-
-```python title="app/core/security.py" showLineNumbers
-password_hash = PasswordHash.recommended()
-
-def hash_password(password: str) -> str:
-    return password_hash.hash(password)
-
-def verify_password(password: str, hashed_password: str) -> bool:
-    return password_hash.verify(password, hashed_password) # 校验原始密码与已存哈希
-
-def create_access_token(user_id: int) -> str:
-    settings = get_settings()
-    expires_at = datetime.now(timezone.utc) + timedelta(
-        minutes=settings.JWT_EXPIRE_MINUTES,
-    )
-    payload = {"sub": str(user_id), "exp": expires_at}
-    return jwt.encode(
-        payload,
-        settings.JWT_SECRET_KEY,
-        algorithm=settings.JWT_ALGORITHM,
-    )
-
-def decode_access_token(token: str) -> dict:
-    settings = get_settings()
-    return jwt.decode(
-        token,
-        settings.JWT_SECRET_KEY,
-        algorithms=[settings.JWT_ALGORITHM], # 允许的签名算法由服务端指定
-        options={"require": ["exp", "sub"]},
-    )
-```
-
-### 依赖注入
-
-`Depends` 负责创建数据库会话和解析当前用户，路由函数只声明需要什么，不负责手动读取请求头或管理连接。
-
-<Tabs defaultValue="oauth2">
-  <TabsList>
-    <TabsTrigger value="oauth2">OAuth2 标准写法</TabsTrigger>
-    <TabsTrigger value="header">Header 手动解析</TabsTrigger>
-  </TabsList>
-
-  <TabsContent value="oauth2">
-
-适合配合 FastAPI 内置的 `OAuth2PasswordBearer`，能在 Swagger 里直接点 Authorize 测试。
-
-```python title="app/api/deps.py" showLineNumbers
-DbSession = Annotated[AsyncSession, Depends(get_db)]
-oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/login")
-
-async def get_current_user(
-    token: Annotated[str, Depends(oauth2_scheme)],
-    db: DbSession,
-) -> User:
-    credentials_error = HTTPException(
-        status_code=status.HTTP_401_UNAUTHORIZED,
-        detail="Invalid authentication credentials",
-        headers={"WWW-Authenticate": "Bearer"},
-    )
-
-    try:
-        payload = decode_access_token(token) # 验签和过期检查通过后才读取 sub
-        user_id = int(payload["sub"])
-    except (InvalidTokenError, KeyError, TypeError, ValueError) as exc:
-        raise credentials_error from exc
-
-    user = await db.get(User, user_id)
-    if user is None or not user.is_active:
-        raise credentials_error
-    return user
-
-CurrentUser = Annotated[User, Depends(get_current_user)]
-```
-
-  </TabsContent>
-
-  <TabsContent value="header">
-
-适合需要返回统一 `Result` 格式的项目：认证失败时抛出自定义的 `AuthException`，由全局异常处理器统一转换成 `{code, message}` 结构。依赖函数无法靠 `return` 中断请求，如果直接返回错误对象，路由函数会把它当成「当前用户」继续往下执行，所以这里必须用异常来中断。
-
-```python title="app/api/deps.py" showLineNumbers
-DbSession = Annotated[AsyncSession, Depends(get_db)]
-
-async def get_current_user(
-    db: DbSession,
-    authorization: Annotated[str | None, Header()] = None,
-) -> User:
-    if not authorization or not authorization.startswith("Bearer "):
-        raise AuthException("未提供有效的认证信息")
-
-    token = authorization.removeprefix("Bearer ").strip() # 去掉协议前缀，保留令牌正文
-
-    try:
-        payload = decode_access_token(token)
-        user_id = int(payload["sub"])
-    except jwt.ExpiredSignatureError as exc:
-        raise AuthException("登录已过期,请重新登录") from exc
-    except (jwt.InvalidTokenError, KeyError, TypeError, ValueError) as exc:
-        raise AuthException("无效的登录凭证") from exc
-
-    user = await db.get(User, user_id)
-    if user is None or not user.is_active:
-        raise AuthException("用户不存在或已被禁用")
-    return user
-
-CurrentUser = Annotated[User, Depends(get_current_user)]
-```
-
-  </TabsContent>
-</Tabs>
-
-### 注册与登录
-
-没有登录接口就拿不到 token，`OAuth2PasswordBearer(tokenUrl="/auth/login")` 指向的正是这里。登录接口按 OAuth2 规范返回 `access_token` 与 `token_type`，Swagger 的 Authorize 按钮才能直接使用。
-
-```python title="app/api/v1/auth.py" showLineNumbers
-router = APIRouter(prefix="/auth", tags=["auth"])
-
-class RegisterRequest(BaseModel):
-    email: EmailStr
-    password: str = Field(min_length=6, max_length=64)
-
-@router.post(
-    "/register",
-    response_model=Result[dict],
-    status_code=status.HTTP_201_CREATED,
-)
-async def register(body: RegisterRequest, db: DbSession) -> Result[dict]:
-    exists = await db.scalar(select(User.id).where(User.email == body.email))
-    if exists is not None:
-        raise ParameterException("邮箱已被注册", code=status.HTTP_409_CONFLICT)
-
-    hashed_password = await run_in_threadpool(hash_password, body.password) # 哈希计算移出事件循环
-    user = User(email=body.email, hashed_password=hashed_password)
-    db.add(user)
-    try:
-        await db.commit()
-    except IntegrityError as exc:
-        await db.rollback()
-        # 并发注册可能同时通过前置查询，唯一约束才是最后的保障。
-        exists = await db.scalar(select(User.id).where(User.email == body.email))
-        if exists is not None:
-            raise ParameterException("邮箱已被注册", code=409) from exc
-        raise
-    return Result.ok(data={"id": user.id, "email": user.email})
-
-@router.post("/login")
-async def login(
-    form: Annotated[OAuth2PasswordRequestForm, Depends()],
-    db: DbSession,
-) -> dict:
-    # OAuth2 表单固定使用 username 字段，这里存放的是邮箱
-    user = await db.scalar(select(User).where(User.email == form.username))
-    if user is None or not user.is_active or not await run_in_threadpool(
-        verify_password, form.password, user.hashed_password,
-    ):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Incorrect email or password",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-    return {"access_token": create_access_token(user.id), "token_type": "bearer"}
-```
-
-## 工程化
-
-### 集中异常处理
-
-```python title="app/core/errors.py" showLineNumbers
-class ParameterException(Exception):
-    def __init__(self, message: str, code: int = 400):
-        self.message = message
-        self.code = code
-
-class AuthException(Exception):
-    """认证失败：未登录、令牌无效或已过期。"""
-
-    def __init__(self, message: str, code: int = status.HTTP_401_UNAUTHORIZED):
-        self.message = message
-        self.code = code
-
-async def parameter_exception_handler(request: Request, exc: ParameterException):
-    return JSONResponse(
-        status_code=exc.code, # HTTP 状态需要显式设置，不能只返回 JSON 中的 code
-        content={"code": exc.code, "message": exc.message},
-    )
-
-async def auth_exception_handler(request: Request, exc: AuthException):
-    return JSONResponse(
-        status_code=exc.code,
-        content={"code": exc.code, "message": exc.message},
-        headers={"WWW-Authenticate": "Bearer"},
-    )
-
-async def unknown_hash_error_handler(request: Request, exc: UnknownHashError):
-    return JSONResponse(
-        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-        content={
-            "code": status.HTTP_500_INTERNAL_SERVER_ERROR,
-            "message": "密码校验失败",
-        },
-    )
-
-async def validation_exception_handler(request: Request, exc: RequestValidationError):
-    errors = []
-    for error in exc.errors():
-        errors.append({
-            "field": ".".join(str(loc) for loc in error["loc"]),
-            "error_type": error["type"],
-            "message": error["msg"],
-        })
-
-    return JSONResponse(
-        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,  # 不写 status_code 时 HTTP 状态码会变成 200
-        content={
-            "code": status.HTTP_422_UNPROCESSABLE_ENTITY,
-            "message": "请求数据校验失败",
-            "errors": errors,
-        },
-    )
-
-exception_handlers = [
-    (ParameterException, parameter_exception_handler),
-    (AuthException, auth_exception_handler),
-    (RequestValidationError, validation_exception_handler),
-    (UnknownHashError, unknown_hash_error_handler),
-]
-```
-
-### 统一响应格式
-
-<Details title="展开查看 Result 完整实现">
-
-```python title="app/core/response.py" showLineNumbers
-T = TypeVar("T")
-
-class Result(BaseModel, Generic[T]):
-    # T 保留 data 的具体类型，供响应校验和接口文档使用
-    code: int = 200
-    message: str = "success"
-    data: T | None = None
-
-    @classmethod
-    def ok(cls, data: T | None = None, message: str = "success") -> "Result[T]":
-        return cls(code=200, message=message, data=data)
-
-    @classmethod
-    def fail(cls, code: int = 500, message: str = "fail") -> "Result[Any]":
-        return cls(code=code, message=message, data=None)
-```
-
-</Details>
-
-使用示例：
-
-```python title="app/api/v1/user.py" showLineNumbers
-router = APIRouter(prefix="/users", tags=["users"])
-
-@router.get("/me", response_model=Result[dict])
-async def read_me(current_user: CurrentUser) -> Result[dict]:
-    # 依赖已完成身份解析，路由只组装需要返回的公开字段
-    return Result.ok(data={"id": current_user.id, "email": current_user.email})
-```
-
-<Callout type="warning" title="HTTP 状态码与业务 code 要分清">
-`Result.code` 是业务码，HTTP 状态码由 `JSONResponse(status_code=...)` 或异常处理器决定。两者混用会让前端判断逻辑变复杂。
-</Callout>
-
-### 应用入口
-
-```python title="app/main.py" showLineNumbers
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s - %(name)s - %(levelname)s - %(filename)s:%(lineno)d - %(message)s",
-    datefmt="%Y-%m-%d %H:%M:%S",
-)
-
-@asynccontextmanager
-async def lifespan(_: FastAPI):
-    # 开发阶段启动时自动建表；生产环境建议改用 Alembic 做迁移
-    try:
-        async with engine.begin() as conn:
-            await conn.run_sync(Base.metadata.create_all)
-        yield
-    finally:
-        await engine.dispose()
-
-def create_app() -> FastAPI:
-    application = FastAPI(lifespan=lifespan)
-    for exc_type, handler in exception_handlers:
-        application.add_exception_handler(exc_type, handler)
-    for router in (auth_router, user_router):
-        application.include_router(router)
-    return application
-
-app = create_app()
-
-if __name__ == "__main__":
-    # 日常开发推荐使用上面的 uv run uvicorn 命令（支持 --reload）
-    uvicorn.run(app, host="127.0.0.1", port=8000)
-```
-
-<Callout type="note" title="logging.basicConfig 的参数">
-`filemode` 和 `encoding` 用于文件 handler；只输出到控制台时无需提供。`basicConfig` 在 root logger 已有 handler 时默认不再生效，详见[日志配置速查](/snippets/python/logging)。
-</Callout>
-
-## 项目结构速查
-
-<FileTree
-  rootLabel="fastapi-app"
-  tree={[
-    "app/main.py",
-    "app/core/config.py",
-    "app/core/database.py",
-    "app/core/security.py",
-    "app/core/errors.py",
-    "app/core/response.py",
-    "app/api/deps.py",
-    "app/api/v1/auth.py",
-    "app/api/v1/user.py",
-    "app/models/user.py",
-    ".env"
-  ]}
-/>
-
-## 模块职责汇总
-
-| 模块 | 路径 | 职责 |
-| --- | --- | --- |
-| 配置 | `app/core/config.py` | 读取 `.env`，提供 `Settings` 与 `get_settings` |
-| 数据库 | `app/core/database.py` | 引擎、会话工厂、`Base`、`get_db` 依赖 |
-| 安全 | `app/core/security.py` | 密码哈希、JWT 签发与解析 |
-| 依赖注入 | `app/api/deps.py` | `DbSession`、`CurrentUser` |
-| 异常处理 | `app/core/errors.py` | 自定义异常与统一响应 |
-| 统一响应 | `app/core/response.py` | `Result.ok` / `Result.fail` |
-| 模型 | `app/models/user.py` | ORM 实体 |
-| 认证接口 | `app/api/v1/auth.py` | 注册、登录并签发 token |
-| 入口 | `app/main.py` | 创建应用、建表、注册路由与异常处理器 |
+本文采用 Python 3.10+、Pydantic 2、SQLAlchemy 2 和 PyJWT。数据库使用 MySQL 8；[SQLAlchemy 异步 ORM 实践](/blog/sqlalchemy) 
+
+## 安装FastAPI
+
+~~~bash
+uv add fastapi[all] 
+~~~
+
+## 最小实现
+
+~~~py title="main.py"
+from fastapi import FastAPI
+
+app = FastAPI()
+
+
+@app.get("/")
+async def root():
+    return {"message": "Hello World"}
+
+~~~
+
+## 传参
+
+| 方式 | 数据类型 | 获取方式
+| --- | --- |--- |
+| 路径参数| /userinfo/1 |`@app.get("/userinfo/{userId}`|
+| 查询参数| /page?pagesize = 10 |`async def read_item(pageSize: int = 10):`|
+| 表单数据| Form() |`async def login(username: str = Form(), password: str = Form()):`|
+| JSON| ptdantic BaseModel |`async def create_item(item: Item):`|
+
+
+
+### 路径参数
+~~~py
+app = FastAPI()
+@app.get("/hello/{name}")
+async def say_hello(name: str):
+    return {"message": f"Hello {name}"}
+~~~
+### 查询参数
+~~~py
+@app.get("/items/")
+async def read_item(limit: int = 10):
+    return limit
+~~~
+
+### 表单数据
+~~~py
+from fastapi import Form,FastAPI
+app = FastAPI()
+@app.post("/login/")
+async def login(username: str = Form(), password: str = Form()):
+    return {"username": username}
+~~~
+### JSON
+
+~~~py showLineNumbers {1,2,3,4}
+class Item(BaseModel):
+    item_name: str
+    price: float
+    tax: float
+
+@app.post("/logout/")
+async def logout(item: Item):
+    return item
+~~~
+
+## 文件上传
+
+~~~py
+UPLOAD_DIR = "uploads"
+
+@app.post("/upload")
+async def upload(file: UploadFile):
+    os.makedirs(UPLOAD_DIR, exist_ok=True)
+    path = os.path.join(UPLOAD_DIR, file.filename)
+    with open(path, "wb") as f:
+        f.write(await file.read())
+    return {"path": path}
+~~~
+
+### 多文件上传
+
+~~~py
+@app.post("/uploadfiles/")
+async def create_upload_files(files: list[UploadFile]):
+    return {"filenames": [file.filename for file in files]}
+~~~
+
+| API | 含义 |
+| --- | --- |
+| file.filename | 文件名称 |
+| file.size | 文件大小 |
+
+## 请求与响应
+
+~~~py
+@app.get("/info")
+async def demo(request: Request, response: Response):
+    # ---- Request 用法 ----
+    print(request.method)              # GET
+    print(request.url)                 # http://.../demo
+    print(request.headers["host"])     # 请求头
+    print(request.query_params.get("q"))  # ?q=xxx
+    print(request.cookies)             # cookies
+    print(request.client.host)         # 客户端 IP
+    print(await request.json())      # 请求体
+
+    # ---- Response 用法 ----
+    response.status_code = 201
+    response.headers["X-Custom"] = "hello"
+    response.set_cookie("token", "abc", max_age=3600)
+
+    return {"msg": "ok"}
+~~~
+
+| API | 说明 |
+|---|---|
+| `request.method` | HTTP 方法（GET/POST…） |
+| `request.url` | 完整 URL 对象 |
+| `request.headers` | 请求头（大小写不敏感字典） |
+| `request.query_params` | 查询参数（`?key=value`） |
+| `request.path_params` | 路径参数 |
+| `request.cookies` | Cookies |
+| `request.client` | 客户端信息，`request.client.host` 取 IP |
+| `await request.body()` | 原始请求体 bytes |
+| `await request.json()` | 解析请求体为 JSON |
+| `await request.form()` | 表单数据 |
+
+
+
+| API | 说明 |
+|---|---|
+| `Response(content, status_code, headers, media_type)` | 直接实例化响应 |
+| `response.status_code` | 设置状态码 |
+| `response.headers["X-Key"] = "v"` | 设置自定义响应头 |
+| `response.set_cookie(key, value, max_age=...)` | 设置 Cookie |
+| `response.delete_cookie(key)` | 删除 Cookie |
+
+~~~py showLineNumbers {1}
+from fastapi.responses import JSONResponse, HTMLResponse, PlainTextResponse, RedirectResponse, FileResponse
+@app.get("/json")
+async def r1():
+    return JSONResponse(content={"a": 1}, status_code=201, headers={"X-K": "v"})
+
+@app.get("/html")
+async def r2():
+    return HTMLResponse(content="<h1>hi</h1>")
+
+@app.get("/text")
+async def r3():
+    return PlainTextResponse(content="hello")
+
+@app.get("/redirect")
+async def r4():
+    return RedirectResponse(url="/json")
+
+@app.get("/file")
+async def r5():
+    return FileResponse("test.txt")
+~~~
+
+| 类 | 用途 |
+|---|---|
+| `JSONResponse` | 返回 JSON |
+| `HTMLResponse` | 返回 HTML |
+| `PlainTextResponse` | 返回纯文本 |
+| `RedirectResponse(url="...")` | 重定向 |
+| `FileResponse` | 返回文件 |
+
+## 中间件
+使用 `@app.middleware()` 或 `app.add_middleware()` 添加多个中间件时，
+每个新中间件都会包裹已有应用，形成一个栈（先进后出）。
+
+因此：**后注册的中间件位于更外层，先执行请求前置逻辑，最后执行响应后置逻辑。**
+
+即：注册顺序与请求进入顺序相反
+
+~~~py middlewares/auth.py
+from fastapi import Request
+
+async def auth_middleware(request: Request, call_next):
+    print("进入中间件二")
+    response = await call_next(request)
+    print("中间件二结束")
+    return response
+
+~~~
+
+~~~py middlewares/log.py
+from fastapi import Request
+
+async def log_middleware(request: Request, call_next):
+    print("进入中间件一")
+    response = await call_next(request)
+    print("中间件一结束")
+    return response
+
+~~~
+
+
+~~~py main.py
+app = FastAPI()
+
+app.middleware("http")(log_middleware)
+app.middleware("http")(auth_middleware)
+
+@app.get("/items/")
+async def read_item(limit: int = 10):
+    return limit
+~~~
+
+返回结果
+
+~~~
+进入中间件二
+进入中间件一
+中间件一结束
+中间件二结束
+~~~

@@ -232,3 +232,67 @@ async def read_item(limit: int = 10):
 中间件一结束
 中间件二结束
 ~~~
+
+## SSE
+~~~py
+class Item(BaseModel):
+    name: str
+    description: str | None
+
+
+items = [
+    Item(name="Plumbus", description="A multi-purpose household device."),
+    Item(name="Portal Gun", description="A portal opening device."),
+    Item(name="Meeseeks Box", description="A box that summons a Meeseeks."),
+]
+
+
+@app.get("/items/stream", response_class=EventSourceResponse)
+async def sse_items() -> AsyncIterable[Item]:
+    for item in items:
+        yield item
+~~~
+
+#### 基于POST的SSE
+~~~py
+app = FastAPI()
+
+
+class Prompt(BaseModel):
+    text: str
+
+
+@app.post("/chat/stream", response_class=EventSourceResponse)
+async def stream_chat(prompt: Prompt) -> AsyncIterable[ServerSentEvent]:
+    words = prompt.text.split()
+    for word in words:
+        yield ServerSentEvent(data=word, event="token")
+    yield ServerSentEvent(raw_data="[DONE]", event="done")
+
+~~~
+## WebSocket
+
+~~~bash
+uv add websockets
+~~~
+
+
+~~~py
+from fastapi import FastAPI, WebSocket
+app = FastAPI()
+
+@app.websocket("/ws")
+async def websocket_endpoint(websocket: WebSocket):
+    await websocket.accept()
+    while True:
+        data = await websocket.receive_text()
+        await websocket.send_text(f"Message text was: {data}")
+~~~
+
+| api | 用途 |
+|---|---|
+| `websocket.accept` | 接受连接 |
+| `websocket.receive_text` | 接收文本消息 |
+| `websocket.send_text` | 发送文本消息 |
+| `WebSocketException` | ws异常 |
+| `WebSocketDisconnect` | 客户端断开连接 |

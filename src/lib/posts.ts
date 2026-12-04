@@ -2,6 +2,7 @@ import "server-only";
 
 import { readFile, readdir } from "node:fs/promises";
 import path from "node:path";
+import { isVisibilityLine, parseContentVisibility } from "@/lib/content-visibility";
 import { headingsFromSource, stripMdxForSearch, tocFromSource, type TocItem } from "@/lib/mdx-content";
 import { categories, type Post, type PostCategory } from "@/lib/post-types";
 
@@ -14,21 +15,15 @@ function parseFrontmatter(file: string) {
   const match = file.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n([\s\S]*)$/);
   if (!match) throw new Error("MDX 文件缺少 frontmatter");
 
-  const visibilityPattern = /^IS_SHOW\s*(?::|=)\s*(TRUE|FALSE)\s*;?\s*$/i;
-  const bodyVisibilityPattern = /^IS_SHOW\s*(?::|=)\s*(TRUE|FALSE)\s*;?\s*(?:\r?\n|$)/i;
-  const frontmatterVisibility = match[1].split(/\r?\n/).find((line) => visibilityPattern.test(line))?.match(visibilityPattern)?.[1];
-  const trimmedSource = match[2].trim();
-  const bodyVisibility = trimmedSource.match(bodyVisibilityPattern)?.[1];
-  const isShown = (frontmatterVisibility ?? bodyVisibility)?.toUpperCase() !== "FALSE";
+  const { isShown, source } = parseContentVisibility(match[1], match[2]);
 
   const metadata = Object.fromEntries(
-    match[1].split(/\r?\n/).filter((line) => line && !visibilityPattern.test(line)).map((line) => {
+    match[1].split(/\r?\n/).filter((line) => line && !isVisibilityLine(line)).map((line) => {
       const separator = line.indexOf(":");
       return [line.slice(0, separator).trim(), line.slice(separator + 1).trim().replace(/^['"]|['"]$/g, "")];
     }),
   );
 
-  const source = trimmedSource.replace(bodyVisibilityPattern, "").trim();
   return { isShown, metadata, source };
 }
 

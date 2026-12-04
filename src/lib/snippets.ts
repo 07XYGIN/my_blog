@@ -2,6 +2,7 @@ import "server-only";
 
 import { readFile, readdir } from "node:fs/promises";
 import path from "node:path";
+import { isVisibilityLine, parseContentVisibility } from "@/lib/content-visibility";
 import { tocFromSource, type TocItem } from "@/lib/mdx-content";
 
 export type CodeSnippet = {
@@ -22,16 +23,18 @@ const codeDirectory = path.join(process.cwd(), "docs", "code");
 
 function parseFrontmatter(file: string) {
   const match = file.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n([\s\S]*)$/);
-  if (!match) return { metadata: {}, source: file.trim() };
+  if (!match) return { isShown: true, metadata: {}, source: file.trim() };
+
+  const { isShown, source } = parseContentVisibility(match[1], match[2]);
 
   const metadata = Object.fromEntries(
-    match[1].split(/\r?\n/).filter((line) => line.includes(":")).map((line) => {
+    match[1].split(/\r?\n/).filter((line) => line.includes(":") && !isVisibilityLine(line)).map((line) => {
       const separator = line.indexOf(":");
       return [line.slice(0, separator).trim(), line.slice(separator + 1).trim().replace(/^[']|[']$/g, "").replace(/^[\"]|[\"]$/g, "")];
     }),
   );
 
-  return { metadata, source: match[2].trim() };
+  return { isShown, metadata, source };
 }
 
 async function getSnippetFiles(directory = codeDirectory): Promise<string[]> {
@@ -81,9 +84,9 @@ export async function getCodeSnippets(): Promise<CodeSnippet[]> {
   const files = await getSnippetFiles();
   const snippets = await Promise.all(files.map(async (file) => {
     const raw = await readFile(file, "utf8");
-    const { metadata, source } = parseFrontmatter(raw);
-    return toSnippet(slugFromFile(file), metadata, source);
-  }));
+    const { isShown, metadata, source } = parseFrontmatter(raw);
+    return isShown ? toSnippet(slugFromFile(file), metadata, source) : null;
+  })).then((items) => items.filter((snippet): snippet is CodeSnippet => snippet !== null));
 
   return snippets.sort((a, b) => b.date.localeCompare(a.date) || a.title.localeCompare(b.title, "zh-Hans-CN"));
 }

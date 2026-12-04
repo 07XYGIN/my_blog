@@ -9,7 +9,7 @@ author: 'Gin'
 IS_SHOW: true
 ---
 
-这篇记录 MySQL 8.0 与 PostgreSQL 13+ 的常用差异。通用的查询、连接和事务概念见[数据库公共知识](/blog/sql-basics)，向量检索另见 [pgvector 速查](/snippets/database/pgvector)。两个数据库的代码分别执行，不要在同一连接中混用。
+这篇记录 MySQL 8.0 与 PostgreSQL 13+ 的常用差异。通用的查询、连接和事务概念见[数据库公共知识](/blog/sql-basics)。两个数据库的代码分别执行，不要在同一连接中混用。
 
 ## 数据库与表结构查看
 
@@ -323,6 +323,5 @@ PostgreSQL 的数据库连接权限、schema 使用权限、表权限和序列�
 ## 延伸速查
 
 - [数据库公共知识](/blog/sql-basics)：通用 SQL、连接、约束与事务。
-- [pgvector：建表、写入与相似度查询](/snippets/database/pgvector)：扩展安装前提、距离运算符和索引。
 - [SQLAlchemy 异步 ORM 实践](/blog/sqlalchemy)：在 Python 中使用 PostgreSQL。
 - [FastAPI](/blog/fastapi)：使用异步 MySQL 的接口工程示例。

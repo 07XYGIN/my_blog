@@ -10,8 +10,11 @@ import { getCodeSnippet, getCodeSnippets } from "@/lib/snippets";
 
 export const dynamicParams = false;
 type SnippetPageProps = { params: Promise<{ slug: string[] }> };
+const emptySnippetsParams = { slug: ["__no_visible_snippets__"] };
 export async function generateStaticParams() {
-  return (await getCodeSnippets()).map((snippet) => ({
+  const snippets = await getCodeSnippets();
+  if (!snippets.length) return [emptySnippetsParams];
+  return snippets.map((snippet) => ({
     slug: snippet.slug.split("/"),
   }));
 }

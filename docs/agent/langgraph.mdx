@@ -1,439 +1,1905 @@
 ---
-title: 'LangGraph：状态、流式输出与人工审批'
-description: '从状态与条件边出发，理解对话持久化、不同流模式、结构化结果和工具审批后的恢复执行。'
+title: 'LangGraph 基础：StateGraph、条件边、子图、持久化与 RAG 相关组件'
+description: '用示例讲清 LangGraph 的状态、节点、边、条件边、Send、子图、持久化、长期记忆、人工审核与流式输出，并配合 pgserver、pgvector、PostgresStore 完成向量化与 RAG'
 category: 'Agent'
-tags: 'LangChain,LangGraph,Streaming,HumanInTheLoop'
+tags: 'LangGraph,StateGraph,RAG,pgvector,PostgresStore,pgserver'
 date: '2026-08-10'
-readTime: '20 分钟'
+readTime: '40 分钟'
 author: 'Gin'
-IS_SHOW: TRUE
+IS_SHOW: True
 ---
-
-LangGraph 把一次任务拆成共享状态上的节点与边。模型调用可以是节点，校验、工具执行和人工审批也可以是节点。图负责决定接下来运行什么，以及执行中断后从哪里恢复。
-
-如果只需要标准的模型与工具循环，可以先看 [LangChain](/blog/langchain)；需要明确控制状态、分支和恢复过程时，再直接构建图。
 
 ## 环境与依赖
 
-本文使用 Python 3.11+、LangGraph 1.x 和 LangChain 的 OpenAI 接入包。以下依赖范围对应本文使用的接口，实际项目请提交验证后的 uv.lock。
+```sh title="安装"
+uv add "langgraph>=1,<2" "langgraph-checkpoint-postgres>=3,<4" langchain-postgres langchain-text-splitters "psycopg[binary,pool]" pgserver "langchain-openai>=1,<2"
+```
 
-~~~sh
-uv add "langgraph>=1.2.12,<1.3" "langchain-openai>=1,<2"
-~~~
+| 包 | 作用 |
+| --- | --- |
+| langgraph | 图运行时：`StateGraph`、`Command`、`interrupt`、`InMemorySaver`、`InMemoryStore` |
+| langgraph-checkpoint-postgres | `PostgresSaver`（保存图状态）与 `PostgresStore`（长期记忆） |
+| langchain-postgres | `PGVector` 向量库 |
+| langchain-text-splitters | 文档切分 |
+| psycopg[binary,pool] | Postgres 驱动，`PostgresSaver` 和 `PostgresStore` 需要 |
+| pgserver | 用 pip 安装的内嵌 Postgres，自带 pgvector 扩展 |
+| langchain-openai | `ChatOpenAI` 与 `OpenAIEmbeddings` |
 
-模型示例从进程环境读取 OPENAI_API_KEY、OPENAI_MODEL 和可选的 OPENAI_BASE_URL。兼容接口是否支持工具调用、结构化输出及用量字段，仍由对应服务决定；SDK 不会自动加载 .env。
+### 本文用到的 import
 
-文中的“完整脚本”可以单独保存运行；“片段”明确复用前文对象。图的构造器命名为 builder，compile() 后的可执行图命名为 app，避免对尚未编译的 StateGraph 调用 invoke() 或 stream()。
+```py title="imports.py"
+from langgraph.graph import StateGraph, START, END, MessagesState, add_messages
+from langgraph.types import Command, Send, interrupt, RetryPolicy, CachePolicy
+from langgraph.runtime import Runtime
+from langgraph.config import get_stream_writer
+from langgraph.prebuilt import ToolNode, tools_condition
+from langgraph.cache.memory import InMemoryCache
+from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.checkpoint.postgres import PostgresSaver
+from langgraph.store.memory import InMemoryStore
+from langgraph.store.postgres import PostgresStore
+```
 
-## 状态、节点与条件边
 
-状态定义节点之间交换的数据。节点接收当前状态，返回需要更新的字段，而不是原地修改共享字典。
+### 模型
 
-默认更新会覆盖同名字段。使用 Annotated 指定 reducer 后，更新方式由 reducer 决定：例如列表的 operator.add 会追加，MessagesState 中的 add_messages 则按消息 ID 合并消息，不能简单理解成永远追加。
+需要调用模型的示例：
 
-下面是一个不需要模型或网络的完整脚本：
+```py title="llm.py"
+import os
+from langchain_openai import ChatOpenAI
 
-~~~python title="state_graph.py" showLineNumbers
+model = ChatOpenAI(
+    model="gpt-5.5",  # 换成你自己的模型名
+    api_key=os.environ["OPENAI_API_KEY"],
+    base_url=os.environ.get("OPENAI_BASE_URL"),
+)
+```
+
+## 第一张图
+
+LangGraph 把一个流程表示成一张图：**State** 是图里流动的数据，**Node** 是处理数据的函数，**Edge** 决定下一步走向哪个节点。
+
+```py title="first_graph.py"
+from typing import TypedDict
+from langgraph.graph import StateGraph, START, END
+
+
 class State(TypedDict):
-    question: str
-    trace: Annotated[list[str], operator.add] # 节点返回的 trace 追加到原列表
-    result: str
+    text: str
 
-def validate(state: State) -> dict:
-    return {"trace": ["validate"]}
 
-def route(state: State) -> Literal["answer", "reject"]:
-    return "answer" if state["question"].strip() else "reject"
+def upper(state: State) -> dict:
+    return {"text": state["text"].upper()}
 
-def answer(state: State) -> dict:
-    return {"trace": ["answer"], "result": f"收到：{state['question']}"}
 
-def reject(state: State) -> dict:
-    return {"trace": ["reject"], "result": "问题不能为空"}
+def exclaim(state: State) -> dict:
+    return {"text": state["text"] + "!"}
+
+
+builder = StateGraph(State)             # 1. 用 State 创建构建器
+builder.add_node("upper", upper)        # 2. 注册节点
+builder.add_node("exclaim", exclaim)
+builder.add_edge(START, "upper")        # 3. 连边
+builder.add_edge("upper", "exclaim")
+builder.add_edge("exclaim", END)
+
+graph = builder.compile()               # 4. 编译成可执行的图
+
+print(graph.invoke({"text": "hello"}))  # {'text': 'HELLO!'}
+```
+
+```mermaid title="第一张图"
+graph LR
+  S[START] --> U[upper]
+  U --> E[exclaim]
+  E --> X[END]
+```
+
+- `START` 和 `END` 是两个虚拟节点，分别代表入口和出口。
+- `compile()` 之前只是在搭图，编译时会检查结构（比如有没有连到不存在的节点），编译后才能运行。
+- 编译出来的图本身也是 Runnable，同样支持 `invoke`、`stream`、`batch` 以及对应的异步方法，也能接收 `config`。
+- 节点名可以省略，直接 `builder.add_node(upper)` 时，名称默认取函数名。
+
+### 导出图的结构
+
+`get_graph().draw_mermaid()` 会输出 Mermaid 文本，可以直接粘贴进本博客的 `mermaid` 代码块：
+
+```py title="draw.py"
+print(graph.get_graph().draw_mermaid())
+```
+
+
+## State
+
+### 用 TypedDict 定义状态
+
+节点只需要返回**要更新的字段**，不用返回整个状态。没有写 reducer 的字段，新值会直接覆盖旧值。
+
+### reducer：决定新值怎么合并
+
+给字段加上 `Annotated[类型, 合并函数]`，就可以改变更新方式：
+
+```py title="reducer.py"
+import operator
+from typing import TypedDict, Annotated
+from langgraph.graph import StateGraph, START, END
+
+
+class State(TypedDict):
+    count: int                                # 没有 reducer：覆盖
+    logs: Annotated[list[str], operator.add]  # operator.add：列表拼接
+
+
+def a(state: State) -> dict:
+    return {"count": 1, "logs": ["a"]}
+
+
+def b(state: State) -> dict:
+    return {"count": state["count"] + 1, "logs": ["b"]}
+
 
 builder = StateGraph(State)
-builder.add_node("validate", validate)
-builder.add_node("answer", answer)
-builder.add_node("reject", reject)
-builder.add_edge(START, "validate")
-builder.add_conditional_edges("validate", route) # 返回的节点名决定分支
-builder.add_edge("answer", END)
-builder.add_edge("reject", END)
-app = builder.compile()
+builder.add_node("a", a)
+builder.add_node("b", b)
+builder.add_edge(START, "a")
+builder.add_edge("a", "b")
+builder.add_edge("b", END)
 
-inputs = {"question": "什么是状态图？", "trace": [], "result": ""}
-print(app.invoke(inputs))
-~~~
+print(builder.compile().invoke({"count": 0, "logs": []}))
+# {'count': 2, 'logs': ['a', 'b']}
+```
 
-普通边表示执行顺序；条件边调用路由函数，根据返回值选择下一节点。这里返回的 answer 和 reject 就是已注册的节点名，也可以通过 add_conditional_edges() 的映射参数把业务判断映射到节点名。
+reducer 也可以是自己写的函数，签名是 `(旧值, 新值) -> 合并后的值`：
 
-### 片段：观察状态更新
+```py title="custom_reducer.py"
+def last_two(old: list[str], new: list[str]) -> list[str]:
+    return (old + new)[-2:]  # 只保留最近两条
 
-下面复用 state_graph.py 的 app 和 inputs。每次 stream() 都是一次新的执行，不会读取刚才 invoke() 的结果。
 
-~~~python
-for update in app.stream(inputs, stream_mode="updates"):
-    print(update) # 每项仅包含本次节点产生的局部更新
-~~~
+class State(TypedDict):
+    logs: Annotated[list[str], last_two]
+```
 
-updates 输出节点返回的局部更新，例如 `{"validate": {"trace": ["validate"]}}`；values 输出每一步合并后的完整状态。这个图没有调用模型，因此 messages 模式不会产生模型文本流。
+| 写法 | 更新行为 |
+| --- | --- |
+| 不写 reducer | 新值覆盖旧值 |
+| `operator.add` | 列表拼接，数值相加 |
+| `add_messages` | 追加消息，ID 相同的消息会被替换而不是重复 |
+| 自己的函数 | 完全由你决定 |
 
-## Checkpointer：同一线程中的多轮状态
+### add_messages 与 MessagesState
 
-Checkpointer 在图的执行过程中保存检查点。再次使用同一个 thread_id 调用图时，可以在先前的状态上继续；换一个 thread_id 则进入另一个执行线程。
+对话类的状态几乎都有一个消息列表，LangGraph 提供了现成的 reducer 和现成的状态类：
 
-下面是独立的聊天脚本。两次 invoke() 共用同一个 app、checkpointer 和 thread_id，第二次只提交新消息。
+```py title="messages_state.py"
+from typing import TypedDict, Annotated
+from langgraph.graph import StateGraph, START, END, MessagesState, add_messages
+from langchain.messages import AIMessage
 
-~~~python title="persistent_chat.py" showLineNumbers
-model = ChatOpenAI(
-    model=os.environ["OPENAI_MODEL"],
-    api_key=os.environ["OPENAI_API_KEY"],
-    base_url=os.environ.get("OPENAI_BASE_URL"),
-)
 
-def chat(state: MessagesState) -> dict:
-    response = model.invoke([
-        SystemMessage(content="用简洁的中文回答。"),
-        *state["messages"],
-    ])
-    return {"messages": [response]}
+# 写法一：自己声明
+class State(TypedDict):
+    messages: Annotated[list, add_messages]
+
+
+# 写法二：直接用内置的 MessagesState，需要额外字段时继承它
+class RagState(MessagesState):
+    docs: list[str]
+
+
+def echo(state: State) -> dict:
+    return {"messages": [AIMessage("收到：" + state["messages"][-1].text)]}
+
+
+builder = StateGraph(State)
+builder.add_node(echo)
+builder.add_edge(START, "echo")
+builder.add_edge("echo", END)
+
+result = builder.compile().invoke({"messages": [("user", "你好")]})
+print([m.text for m in result["messages"]])  # ['你好', '收到：你好']
+```
+
+`add_messages` 能识别 `("user", "你好")` 这样的简写和字典格式，并自动转成消息对象。
+
+### 输入与输出 schema
+
+默认情况下，图的输入和输出都是完整的 State。如果想让调用方只看到部分字段，可以单独指定：
+
+```py title="io_schema.py"
+class InputState(TypedDict):
+    question: str
+
+
+class OutputState(TypedDict):
+    answer: str
+
+
+class FullState(InputState, OutputState):
+    notes: str  # 内部字段，调用方既不用传，也拿不到
+
+
+def step1(state: InputState) -> dict:
+    return {"notes": "中间结果"}
+
+
+def step2(state: FullState) -> dict:
+    return {"answer": "答：" + state["question"]}
+
+
+builder = StateGraph(FullState, input_schema=InputState, output_schema=OutputState)
+builder.add_node(step1)
+builder.add_node(step2)
+builder.add_edge(START, "step1")
+builder.add_edge("step1", "step2")
+builder.add_edge("step2", END)
+
+print(builder.compile().invoke({"question": "q"}))  # {'answer': 'A:q'} 形式，只含 answer
+```
+
+<Callout type="note" title="状态的类型不只有 TypedDict">
+状态也可以用 dataclass 或 Pydantic 模型定义。本文统一使用 TypedDict，它最轻量，也最容易理解 reducer 的写法。
+</Callout>
+
+## Node
+
+### 节点函数的几种签名
+
+节点就是普通函数。LangGraph 会根据**参数个数和类型**决定传什么进来：
+
+| 签名 | 能拿到什么 |
+| --- | --- |
+| `(state)` | 当前状态 |
+| `(state, config)` | 额外拿到 `RunnableConfig`，如 `thread_id`、`tags` |
+| `(state, runtime)` | 额外拿到 `Runtime`：`context`、`store`、`stream_writer` 等 |
+
+```py title="node_signatures.py"
+from dataclasses import dataclass
+from langchain_core.runnables import RunnableConfig
+from langgraph.runtime import Runtime
+
+
+@dataclass
+class Context:
+    user_id: str
+
+
+class State(TypedDict):
+    out: str
+
+
+def with_runtime(state: State, runtime: Runtime[Context]) -> dict:
+    return {"out": f"user={runtime.context.user_id}"}
+
+
+def with_config(state: State, config: RunnableConfig) -> dict:
+    thread_id = config["configurable"].get("thread_id")
+    return {"out": state["out"] + f" thread={thread_id}"}
+
+
+builder = StateGraph(State, context_schema=Context)  # 声明 context 的类型
+builder.add_node(with_runtime)
+builder.add_node(with_config)
+builder.add_edge(START, "with_runtime")
+builder.add_edge("with_runtime", "with_config")
+builder.add_edge("with_config", END)
+
+graph = builder.compile()
+print(graph.invoke(
+    {"out": ""},
+    config={"configurable": {"thread_id": "t1"}},
+    context=Context(user_id="u1"),
+))
+# {'out': 'user=u1 thread=t1'}
+```
+
+<Callout type="note" title="context 与 config 的分工">
+- `context` 放"这次运行代表谁"这类只读的运行时数据，如 `user_id`、数据库连接，调用时用 `context=...` 传入，节点里通过 `runtime.context` 读取。
+- `config` 放"这次调用怎么跑、怎么追踪"，如 `thread_id`、`tags`。
+</Callout>
+
+### 调用模型的节点
+
+```py title="llm_node.py"
+from langgraph.graph import MessagesState
+
+
+def call_model(state: MessagesState) -> dict:
+    reply = model.invoke(state["messages"])
+    return {"messages": [reply]}  # add_messages 会把回复追加到列表末尾
+
 
 builder = StateGraph(MessagesState)
-builder.add_node("chat", chat)
-builder.add_edge(START, "chat")
-builder.add_edge("chat", END)
-checkpointer = InMemorySaver() # 同一个实例保存同一进程中的多轮状态
-app = builder.compile(checkpointer=checkpointer)
-config = {"configurable": {"thread_id": "chat-demo"}} # thread_id 相同才会续接历史
+builder.add_node("model", call_model)
+builder.add_edge(START, "model")
+builder.add_edge("model", END)
 
-app.invoke({"messages": [("user", "我正在学习 LangGraph。变化少一些，先学基础。")]}, config)
-result = app.invoke({"messages": [("user", "结合刚才的背景，下一步学什么？")]}, config)
-print(result["messages"][-1].content)
-~~~
+graph = builder.compile()
+result = graph.invoke({"messages": [("user", "用一句话介绍 LangGraph")]})
+print(result["messages"][-1].text)
+```
 
-不要每次请求都重新创建 InMemorySaver，否则相同 thread_id 也找不到上一次内存中的检查点。也不需要在第二轮把所有历史再提交一次，历史已经保存在同一个线程中。
+### add_sequence：顺序节点的简写
 
-### 存储与连接的生命周期
+一串首尾相连的节点，可以用 `add_sequence` 一次注册，并自动按顺序连好：
 
-InMemorySaver 只在当前进程内有效，重启后数据会丢失。需要跨进程恢复时，可以使用单独安装的 PostgreSQL checkpointer：
+```py title="add_sequence.py"
+builder = StateGraph(State)
+builder.add_sequence([upper, exclaim])  # 等价于注册两个节点，并连上 upper → exclaim
+builder.add_edge(START, "upper")
+builder.add_edge("exclaim", END)
+```
 
-~~~sh
-uv add langgraph-checkpoint-postgres "psycopg[binary,pool]"
-~~~
+### RetryPolicy：节点失败自动重试
 
-以下片段复用 persistent_chat.py 的 builder。DATABASE_URL 从环境读取，所有图调用都发生在连接的 with 作用域中。
+给节点挂上重试策略，遇到指定异常时自动重试：
 
-~~~python
-with PostgresSaver.from_conn_string(os.environ["DATABASE_URL"]) as saver:
-    saver.setup()  # 首次使用需要建表；服务中放在初始化阶段。
-    persistent_app = builder.compile(checkpointer=saver)
-    result = persistent_app.invoke(
-        {"messages": [("user", "你好")]},
-        {"configurable": {"thread_id": "persistent-demo"}},
+```py title="retry_policy.py"
+from langgraph.types import RetryPolicy
+
+calls = {"n": 0}
+
+
+def flaky(state: State) -> dict:
+    calls["n"] += 1
+    if calls["n"] < 3:
+        raise ConnectionError("网络抖动")
+    return {"text": "ok"}
+
+
+builder = StateGraph(State)
+builder.add_node(
+    "flaky",
+    flaky,
+    retry_policy=RetryPolicy(
+        max_attempts=3,        # 最多尝试 3 次
+        initial_interval=0.5,  # 首次重试前等待的秒数
+        retry_on=ConnectionError,
+    ),
+)
+builder.add_edge(START, "flaky")
+builder.add_edge("flaky", END)
+
+print(builder.compile().invoke({"text": ""}), calls)  # {'text': 'ok'} {'n': 3}
+```
+
+`RetryPolicy` 的字段有 `initial_interval`、`backoff_factor`、`max_interval`、`max_attempts`、`jitter`、`retry_on`，分别控制等待间隔、退避倍数、间隔上限、最大次数、随机抖动和需要重试的异常类型。
+
+### CachePolicy：节点结果缓存
+
+输入相同的节点，可以直接复用上一次的结果。需要两步：节点上挂 `CachePolicy`，编译时传入 `cache`：
+
+```py title="cache_policy.py"
+from langgraph.types import CachePolicy
+from langgraph.cache.memory import InMemoryCache
+
+counter = {"n": 0}
+
+
+def slow(state: State) -> dict:
+    counter["n"] += 1
+    return {"text": state["text"] + "!"}
+
+
+builder = StateGraph(State)
+builder.add_node("slow", slow, cache_policy=CachePolicy(ttl=60))  # 缓存 60 秒
+builder.add_edge(START, "slow")
+builder.add_edge("slow", END)
+
+graph = builder.compile(cache=InMemoryCache())
+
+graph.invoke({"text": "a"})
+graph.invoke({"text": "a"})  # 输入相同，命中缓存，节点没有真正执行
+graph.invoke({"text": "b"})
+print(counter)  # {'n': 2}：三次调用，节点只执行了两次
+```
+
+## Edge
+
+### 普通边与入口、出口
+
+`add_edge(A, B)` 表示 A 执行完之后一定执行 B。`START` 指向的节点是入口，指向 `END` 的节点是出口。
+
+### 一个节点多条出边：并行与超步
+
+一个节点有多条出边时，目标节点会在**同一个超步**里并行执行。如果下游需要等多个上游都完成，把上游写成列表：
+
+```py title="parallel.py"
+import operator
+from typing import TypedDict, Annotated
+
+
+class State(TypedDict):
+    logs: Annotated[list[str], operator.add]
+
+
+def a(state): return {"logs": ["a"]}
+def b(state): return {"logs": ["b"]}
+def c(state): return {"logs": ["c"]}
+def d(state): return {"logs": ["d"]}
+
+
+builder = StateGraph(State)
+for name, fn in [("a", a), ("b", b), ("c", c), ("d", d)]:
+    builder.add_node(name, fn)
+
+builder.add_edge(START, "a")
+builder.add_edge("a", "b")           # a 之后，b 和 c 并行
+builder.add_edge("a", "c")
+builder.add_edge(["b", "c"], "d")    # 等 b 和 c 都完成，再执行 d
+builder.add_edge("d", END)
+
+print(builder.compile().invoke({"logs": []}))
+# {'logs': ['a', 'b', 'c', 'd']}
+```
+
+```mermaid title="并行与汇合"
+graph TD
+  S[START] --> A[a]
+  A --> B[b]
+  A --> C[c]
+  B --> D[d]
+  C --> D
+  D --> E[END]
+```
+
+<Callout type="warning" title="并行节点写同一个字段，必须有 reducer">
+同一个超步里，如果两个节点更新了同一个没有 reducer 的字段，运行时会报 `InvalidUpdateError`，提示该字段每步只能接收一个值，需要用 `Annotated` 声明 reducer。上面的 `logs` 能正常工作，正是因为用了 `operator.add`。
+</Callout>
+
+## 条件边
+
+### add_conditional_edges：路由函数
+
+条件边根据当前状态，决定下一步去哪个节点。路由函数接收 state，返回下一个节点的名字：
+
+```py title="conditional_edges.py"
+from typing import TypedDict, Literal
+
+
+class State(TypedDict):
+    score: int
+    result: str
+
+
+def grade(state: State) -> dict:
+    return {}
+
+
+def route(state: State) -> Literal["pass_node", "fail_node"]:
+    return "pass_node" if state["score"] >= 60 else "fail_node"
+
+
+def pass_node(state: State) -> dict:
+    return {"result": "通过"}
+
+
+def fail_node(state: State) -> dict:
+    return {"result": "未通过"}
+
+
+builder = StateGraph(State)
+builder.add_node("grade", grade)
+builder.add_node("pass_node", pass_node)
+builder.add_node("fail_node", fail_node)
+
+builder.add_edge(START, "grade")
+builder.add_conditional_edges("grade", route)  # 从 grade 出发，由 route 决定去向
+builder.add_edge("pass_node", END)
+builder.add_edge("fail_node", END)
+
+graph = builder.compile()
+print(graph.invoke({"score": 80, "result": ""}))  # {'score': 80, 'result': '通过'}
+print(graph.invoke({"score": 30, "result": ""}))  # {'score': 30, 'result': '未通过'}
+```
+
+```mermaid title="条件边"
+graph TD
+  S[START] --> G[grade]
+  G -.及格.-> P[pass_node]
+  G -.不及格.-> F[fail_node]
+  P --> E[END]
+  F --> E
+```
+
+<Callout type="tip" title="给路由函数标上 Literal">
+路由函数的返回类型写成 `Literal["pass_node", "fail_node"]`，LangGraph 才能在导出的结构图里画出虚线分支。不写也能运行，但图会少画几条边。
+</Callout>
+
+### path_map：把返回值映射到节点
+
+路由函数的返回值不一定要是节点名，可以用第三个参数做映射。路由函数还可以返回 `END`：
+
+```py title="path_map.py"
+def route(state: State) -> bool:
+    return state["score"] >= 60
+
+
+builder.add_conditional_edges(
+    "grade",
+    route,
+    {True: "pass_node", False: END},  # True 去 pass_node，False 直接结束
+)
+```
+
+路由函数也可以返回节点名列表，表示同时进入多个节点（并行）。
+
+### 用条件边写循环
+
+条件边可以指回前面的节点，形成循环：
+
+```py title="loop.py"
+class State(TypedDict):
+    tries: int
+
+
+def work(state: State) -> dict:
+    return {"tries": state["tries"] + 1}
+
+
+def again(state: State):
+    return "work" if state["tries"] < 3 else END
+
+
+builder = StateGraph(State)
+builder.add_node("work", work)
+builder.add_edge(START, "work")
+builder.add_conditional_edges("work", again)
+
+print(builder.compile().invoke({"tries": 0}))  # {'tries': 3}
+```
+
+### 循环保护：recursion_limit
+
+循环写错就可能永远停不下来。`recursion_limit` 限制一次运行最多执行多少个超步，超过就抛出 `GraphRecursionError`：
+
+```py title="recursion_limit.py"
+from langgraph.errors import GraphRecursionError
+
+
+def always(state: State):
+    return "work"  # 永远回到 work
+
+
+builder = StateGraph(State)
+builder.add_node("work", work)
+builder.add_edge(START, "work")
+builder.add_conditional_edges("work", always)
+graph = builder.compile()
+
+try:
+    graph.invoke({"tries": 0}, config={"recursion_limit": 5})
+except GraphRecursionError as e:
+    print("超过步数上限")
+```
+
+<Callout type="warning" title="LangGraph 的默认上限很高">
+在 langgraph 1.2 中，默认的 `recursion_limit` 约为 1 万（可用环境变量 `LANGGRAPH_DEFAULT_RECURSION_LIMIT` 调整）。写了循环的图，建议显式设置一个符合业务的数值，否则死循环要跑很久才会报错。
+</Callout>
+
+### Command：更新状态和跳转合在一起
+
+条件边只负责"去哪"，状态要由节点另外更新。节点如果既要改状态又要决定去向，可以直接返回 `Command`：
+
+```py title="command.py"
+from typing import Literal
+from langgraph.types import Command
+
+
+def grade(state: State) -> Command[Literal["pass_node", "fail_node"]]:
+    goto = "pass_node" if state["score"] >= 60 else "fail_node"
+    return Command(
+        update={"result": "评分完成"},  # 更新状态
+        goto=goto,                      # 决定下一个节点
     )
-    print(result["messages"][-1].content)
-~~~
 
-连接退出后，不应继续使用依赖它的 persistent_app。Web 服务通常在应用生命周期中管理连接池；异步图调用应配合 AsyncPostgresSaver 和异步驱动，不要在异步请求里直接放同步数据库 I/O。
 
-thread_id 是保存状态的键，不是身份认证。服务端仍需确认当前用户是否有权访问该线程，不能直接信任客户端任意传入的线程 ID。
+def pass_node(state: State) -> dict:
+    return {"result": state["result"] + "，通过"}
 
-## 流式输出：状态、模型文本与自定义事件
 
-| stream_mode | 输出内容 | 常见用途 |
+def fail_node(state: State) -> dict:
+    return {"result": state["result"] + "，未通过"}
+
+
+builder = StateGraph(State)
+builder.add_node("grade", grade)
+builder.add_node("pass_node", pass_node)
+builder.add_node("fail_node", fail_node)
+builder.add_edge(START, "grade")       # 注意：grade 不需要再连出边
+builder.add_edge("pass_node", END)
+builder.add_edge("fail_node", END)
+
+graph = builder.compile()
+print(graph.invoke({"score": 80, "result": ""}))
+# {'score': 80, 'result': '评分完成，通过'}
+```
+
+节点的返回类型要写成 `Command[Literal[...]]`，同样是为了让结构图能画出分支。
+
+### 条件边与 Command 的取舍
+
+| 对比项 | 条件边 | Command |
 | --- | --- | --- |
-| updates | 每个节点返回的局部状态更新 | 任务进度、节点完成事件 |
-| values | 每步合并后的完整状态 | 观察最终字段与状态变化 |
-| messages | 模型消息 chunk 与调用元数据 | 文本打字机、按节点过滤 |
-| custom | 节点主动发送的任意事件 | 外部任务进度、指定字段的增量 |
+| 路由写在哪 | 图的构建处，独立的路由函数 | 节点内部，随返回值一起给出 |
+| 能否同时更新状态 | 不能，路由函数只读状态 | 能，`update` 与 `goto` 一起返回 |
+| 适合 | 纯粹的分支判断 | 节点算完结果，顺便决定去向 |
 
-下文使用默认的 v1 输出形状：单一模式直接返回该模式的数据，多模式返回 (mode, data)。当前版本也支持 version="v2"，此时统一返回包含 type、ns、data 的字典；不要把两种解包方式混用。
+<Callout type="warning" title="同一个节点不要混用静态边和动态路由">
+一个节点要么使用静态边，要么使用动态路由（条件边或 `Command`）。两者混用时，静态边指向的节点和动态路由选中的节点可能都会执行。
+</Callout>
 
-### 片段：messages 打字机
+### ToolNode 与 tools_condition：用条件边搭出 ReAct 循环
 
-复用 persistent_chat.py 的 app。即使 chat 节点调用的是 model.invoke()，LangChain 的模型回调仍能将生成过程中的 chunk 传给 messages 模式。
+"模型决定是否调用工具，调用完再交还给模型"是最经典的循环。LangGraph 提供了两个现成的零件：
 
-~~~python
-for chunk, metadata in app.stream(
-    {"messages": [("user", "用一句话解释检查点。")]},
-    {"configurable": {"thread_id": "stream-demo"}},
-    stream_mode="messages",
-):
-    # 只展示 chat 节点，过滤其他节点的模型输出
-    if metadata.get("langgraph_node") != "chat":
-        continue
-    if isinstance(chunk.content, str):
-        print(chunk.content, end="", flush=True)
-print()
-~~~
+- `ToolNode`：执行模型请求的工具调用，把结果包成 `ToolMessage` 写回状态。
+- `tools_condition`：现成的路由函数，最后一条 AI 消息带工具调用就去 `"tools"` 节点，否则去 `END`。
 
-这里展示的是纯文本模型响应。多模态服务可能返回内容块列表，需要按其文本块格式处理。工具参数的增量也不等于面向用户的正文，不能一律打印所有消息内容。
+```py title="react_loop.py"
+from langchain_core.tools import tool
+from langgraph.graph import MessagesState
+from langgraph.prebuilt import ToolNode, tools_condition
 
-### 片段：callbacks 与用量
 
-不通过图时，也可以为单独的模型配置回调：
-
-~~~python
-streaming_model = ChatOpenAI(
-    model=os.environ["OPENAI_MODEL"],
-    api_key=os.environ["OPENAI_API_KEY"],
-    base_url=os.environ.get("OPENAI_BASE_URL"),
-    streaming=True,
-)
-streaming_model.invoke(
-    "用一句话解释 LangGraph。",
-    config={"callbacks": [StreamingStdOutCallbackHandler()]}, # 回调直接向终端输出增量
-)
-~~~
-
-回调适合统一处理模型事件，外层 stream() 适合按图节点分发数据。两者同时向终端输出时会重复显示同一段文本，应只让一个地方负责展示。
-
-需要用量时，可以在前面的 messages 循环里累加消息 chunk，读取合并后的 usage_metadata。以下片段复用聊天图，但使用新的线程：
-
-~~~python
-full = None
-for chunk, metadata in app.stream(
-    {"messages": [("user", "解释什么是状态。")]},
-    {"configurable": {"thread_id": "usage-demo"}},
-    stream_mode="messages",
-):
-    if metadata.get("langgraph_node") == "chat":
-        full = chunk if full is None else full + chunk # 合并后再读取完整的用量元数据
-
-print(full.usage_metadata if full is not None else None)
-~~~
-
-有些服务需要在 ChatOpenAI 上设置 stream_usage=True 才返回流式用量，有些兼容服务不支持。没有 usage_metadata 就表示该响应未提供用量，不能用 chunk 数代替 token 数；一个 chunk 可能包含零个、一个或多个 token。
-
-## 结构化结果与只展示正文
-
-结构化输出需要完整、可验证的对象，用户界面却往往只希望展示正文。一个清楚的做法是分成两步：先生成并展示 msg，再根据正文提取结构化元数据。最终的 msg 直接使用已经展示过的原文，不交给第二次模型调用重写。
-
-下面是独立脚本。第二步使用模型的工具调用能力生成结构化结果，模型服务需要支持这一能力；两次调用也意味着额外的耗时和用量。
-
-~~~python title="structured_stream.py" showLineNumbers
-class Metadata(BaseModel):
-    topic: str = Field(description="正文的主题")
-    keywords: list[str] = Field(description="正文中的关键概念")
-
-class Answer(BaseModel):
-    msg: str
-    metadata: Metadata
-
-class AnswerState(TypedDict):
-    question: str
-    msg: str
-    answer: dict[str, Any]
-
-model = ChatOpenAI(
-    model=os.environ["OPENAI_MODEL"],
-    api_key=os.environ["OPENAI_API_KEY"],
-    base_url=os.environ.get("OPENAI_BASE_URL"),
-)
-metadata_model = model.with_structured_output(Metadata, method="function_calling") # 按 schema 解析结果
-
-def stream_msg(state: AnswerState) -> dict:
-    response = model.invoke([
-        ("system", "用简洁的中文回答问题。"),
-        ("user", state["question"]),
-    ])
-    if not isinstance(response.content, str):
-        raise TypeError("本例仅处理纯文本回复")
-    return {"msg": response.content}
-
-def structure(state: AnswerState) -> dict:
-    metadata = metadata_model.invoke(
-        "提取以下正文的主题与关键概念，不补充正文之外的信息：\n" + state["msg"]
-    )
-    answer = Answer(msg=state["msg"], metadata=metadata) # 保留已展示的原文
-    return {"answer": answer.model_dump()}
-
-builder = StateGraph(AnswerState)
-builder.add_node("stream_msg", stream_msg)
-builder.add_node("structure", structure)
-builder.add_edge(START, "stream_msg")
-builder.add_edge("stream_msg", "structure")
-builder.add_edge("structure", END)
-app = builder.compile()
-inputs = {"question": "LangGraph 如何恢复暂停的任务？", "msg": "", "answer": {}}
-
-for mode, data in app.stream(inputs, stream_mode=["messages", "updates"]):
-    if mode == "messages":
-        chunk, metadata = data
-        if metadata.get("langgraph_node") == "stream_msg" and isinstance(chunk.content, str):
-            print(chunk.content, end="", flush=True)
-    elif mode == "updates" and "structure" in data:
-        answer = Answer.model_validate(data["structure"]["answer"])
-        print("\n结构化结果：", answer.model_dump())
-~~~
-
-结构化调用仍可能失败，例如模型返回不满足 schema 的参数，或服务根本不支持对应能力。产品中应把“正文已展示、元数据生成失败”当作明确状态处理；不要把失败后的第二次生成悄悄当成用户已经看到的正文。
-
-### 片段：单节点通过 custom 发送 msg
-
-如果希望一个节点完成这两步，可以通过 get_stream_writer() 显式发送正文增量。下面复用 structured_stream.py 的模型、schema 和 AnswerState，创建另一个独立的图：
-
-~~~python
-def chat_custom(state: AnswerState) -> dict:
-    writer = get_stream_writer() # 节点通过 custom 通道发送自定义事件
-    msg = ""
-    for chunk in model.stream(state["question"]):
-        if isinstance(chunk.content, str) and chunk.content:
-            msg += chunk.content
-            writer({"field": "msg", "delta": chunk.content}) # 正文逐段发送，元数据不进这个通道
-
-    metadata = metadata_model.invoke("提取正文的主题与关键概念：\n" + msg)
-    answer = Answer(msg=msg, metadata=metadata)
-    return {"msg": msg, "answer": answer.model_dump()}
-
-custom_builder = StateGraph(AnswerState)
-custom_builder.add_node("chat", chat_custom)
-custom_builder.add_edge(START, "chat")
-custom_builder.add_edge("chat", END)
-custom_app = custom_builder.compile()
-
-for data in custom_app.stream(inputs, stream_mode="custom"):
-    if data.get("field") == "msg":
-        print(data["delta"], end="", flush=True)
-print()
-~~~
-
-custom 是自己定义的数据协议，没有 stream_field="msg" 这样的内置参数。外层只订阅 custom，就不会把内部元数据调用的消息也展示出来。
-
-如果直接流出 JSON，中间的字符串、转义符和工具参数可能都尚未闭合，不能对每个 chunk 调用 json.loads()。使用 PydanticOutputParser 时，也需要把格式指令加入模型提示，并在收齐结果后解析；解析器本身不会把普通自然语言自动变成 JSON。
-
-## 工具循环、审批与恢复
-
-工具图通常是“模型 → 工具 → 模型”的循环。ToolNode 执行模型消息里的工具请求，并为每条调用返回带对应 tool_call_id 的 ToolMessage；tools_condition 则根据最后一条消息是否包含工具调用选择分支。
-
-人工审批需要在工具执行前加入一个 review 节点。以下完整脚本对整批调用统一批准或拒绝：展示所有调用，只有明确输入 approve 才执行；拒绝时为每条调用补齐结果消息。
-
-~~~python title="approved_tools.py" showLineNumbers
 @tool
 def get_weather(city: str) -> str:
-    """查询城市天气；本例只返回明确标记的演示数据。"""
-    return f"演示数据：{city}，晴，25°C；不是实时天气。"
+    """查询城市天气"""
+    return f"{city}：晴，25℃"
 
-@tool
-def create_ticket(summary: str) -> str:
-    """提交工单；本例仅模拟返回结果，不写入外部系统。"""
-    return f"模拟提交成功：{summary}"
 
-tools = [get_weather, create_ticket]
-model = ChatOpenAI(
-    model=os.environ["OPENAI_MODEL"],
-    api_key=os.environ["OPENAI_API_KEY"],
-    base_url=os.environ.get("OPENAI_BASE_URL"),
-)
+tools = [get_weather]
 model_with_tools = model.bind_tools(tools)
 
-class ApprovalState(MessagesState):
-    approved: bool
 
-def call_model(state: ApprovalState) -> dict:
+def call_model(state: MessagesState) -> dict:
     return {"messages": [model_with_tools.invoke(state["messages"])]}
 
-def human_approval(state: ApprovalState) -> dict:
-    last = state["messages"][-1]
-    if not isinstance(last, AIMessage) or not last.tool_calls:
-        raise ValueError("审批节点需要带工具调用的 AIMessage")
-    calls = last.tool_calls
-    # 暂停时保存状态；恢复后 decision 接收 Command(resume=...) 的值
-    decision = interrupt({"question": "是否执行这一批工具？", "tool_calls": calls})
-    if decision == "approve":
-        return {"approved": True}
-    return {
-        "approved": False,
-        "messages": [
-            # 拒绝也要给每条调用补结果，保持请求与结果配对
-            ToolMessage(content="用户拒绝执行这批工具。", tool_call_id=call["id"])
-            for call in calls
-        ],
-    }
 
-def route_after_review(state: ApprovalState) -> Literal["tools", "model"]:
-    return "tools" if state["approved"] else "model"
-
-builder = StateGraph(ApprovalState)
+builder = StateGraph(MessagesState)
 builder.add_node("model", call_model)
-builder.add_node("review", human_approval)
 builder.add_node("tools", ToolNode(tools))
+
 builder.add_edge(START, "model")
-builder.add_conditional_edges("model", tools_condition, {"tools": "review", END: END})
-builder.add_conditional_edges("review", route_after_review)
-builder.add_edge("tools", "model")
-app = builder.compile(checkpointer=InMemorySaver())
-config = {"configurable": {"thread_id": "approval-demo"}, "recursion_limit": 30}
+builder.add_conditional_edges("model", tools_condition)  # 有工具调用 → tools，否则 → END
+builder.add_edge("tools", "model")                       # 工具执行完，回到模型
 
-result = app.invoke({
-    "messages": [("user", "用工具查询南京天气，并创建一张主题为学习 LangGraph 的工单。")],
-    "approved": False,
-}, config)
-while result.get("__interrupt__"):
-    pending = result["__interrupt__"][0].value
-    print(pending["question"])
-    print(json.dumps(pending["tool_calls"], ensure_ascii=False, indent=2))
-    decision = input("approve / reject（其他输入也拒绝）：").strip().lower()
-    result = app.invoke(Command(resume=decision), config) # 恢复时沿用原 thread_id
+agent = builder.compile()
+result = agent.invoke({"messages": [("user", "北京天气怎么样？")]})
+print(result["messages"][-1].text)
+```
 
-print(result["messages"][-1].content)
-~~~
+```mermaid title="ReAct 循环"
+graph TD
+  S[START] --> M[model]
+  M -.有工具调用.-> T[tools]
+  M -.没有工具调用.-> E[END]
+  T --> M
+```
 
-模型可能一轮调用多个工具，也可能分成多轮。这里每一轮都会重新审批全部请求；不能只展示 tool_calls[0]，然后让 ToolNode 执行整批。ToolNode 也不保证多项外部操作组成事务，需要顺序或回滚的业务应显式建模。
+工具本身的定义和调用细节，以及消息里 `tool_calls` 是怎么来的，前面的工具文章已经写过，这里只关注图的连线。`create_agent` 底层生成的也是这样一张图。
 
-### 中断不是自动弹窗
+## Send：动态扇出
 
-interrupt() 把需要人工处理的数据返回给调用方，不负责绘制界面。默认 invoke() 返回形状中，通过 __interrupt__ 读取待处理内容，再使用同一个 checkpointer 和 thread_id 执行 Command(resume=...)。
+静态的并行边只能连固定的几个节点。如果要并行处理的条目数量到运行时才知道，就用 `Send`：条件边的路由函数返回一组 `Send(节点名, 该节点的输入)`，每个 `Send` 会让目标节点用各自的输入执行一次。
 
-恢复时，中断所在的节点会从头重新执行，interrupt() 收到本次 resume 的值后继续往下走。因此在 interrupt() 之前不要发送邮件、写入订单或修改外部数据；审批节点前半段应只读取和整理数据。
+```py title="send.py"
+import operator
+from typing import TypedDict, Annotated
+from langgraph.types import Send
 
-本文使用一个审批节点、一次动态中断。如果图存在多个并行待恢复中断，应按各自的中断 ID 提交 resume 映射，不能继续假设只有列表中的第一项。工具循环同样需要执行步数限制，超过 recursion_limit 时会抛出 GraphRecursionError，应由应用展示任务未完成的状态。
 
-### 片段：create_agent 的审批中间件
+class OverallState(TypedDict):
+    topics: list[str]
+    results: Annotated[list[str], operator.add]  # 多个 worker 写同一个字段，需要 reducer
+    summary: str
 
-标准工具循环也可以使用 LangChain 的 HumanInTheLoopMiddleware。以下片段复用 approved_tools.py 的 model 和 tools，额外安装本文使用的中间件版本范围：
 
-~~~sh
-uv add "langchain>=1.5,<1.6"
-~~~
+class WorkerState(TypedDict):
+    topic: str  # worker 只需要自己负责的那一个条目
 
-~~~python
-agent = create_agent(
-    model=model,
-    tools=tools,
-    middleware=[HumanInTheLoopMiddleware(
-        interrupt_on={
-            tool.name: {"allowed_decisions": ["approve", "reject"]}
-            for tool in tools
-        },
-        interrupt_mode="batched",
-    )],
+
+def fan_out(state: OverallState):
+    return [Send("worker", {"topic": t}) for t in state["topics"]]
+
+
+def worker(state: WorkerState) -> dict:
+    return {"results": [f"{state['topic']} 的结果"]}
+
+
+def collect(state: OverallState) -> dict:
+    return {"summary": "、".join(state["results"])}
+
+
+builder = StateGraph(OverallState)
+builder.add_node("worker", worker)
+builder.add_node("collect", collect)
+
+builder.add_conditional_edges(START, fan_out, ["worker"])  # 第三个参数声明可能的目标节点
+builder.add_edge("worker", "collect")
+builder.add_edge("collect", END)
+
+graph = builder.compile()
+print(graph.invoke({"topics": ["A", "B", "C"], "results": []}))
+# {'topics': ['A', 'B', 'C'],
+#  'results': ['A 的结果', 'B 的结果', 'C 的结果'],
+#  'summary': 'A 的结果、B 的结果、C 的结果'}
+```
+
+```mermaid title="map-reduce"
+graph TD
+  S[START] -.Send.-> W1[worker A]
+  S -.Send.-> W2[worker B]
+  S -.Send.-> W3[worker C]
+  W1 --> C[collect]
+  W2 --> C
+  W3 --> C
+  C --> E[END]
+```
+
+三个要点：
+
+- `topics` 有几项，`worker` 就执行几次，数量完全由运行时数据决定。
+- 每次执行的输入由 `Send` 的第二个参数指定，可以和整体 State 不同，所以 `WorkerState` 只有一个字段。
+- 多个 worker 的结果会同时写进 `results`，因此它必须有 reducer。
+
+## 子图
+
+子图就是一张被当作节点使用的图。适合把一段可复用或相对独立的流程封装起来。
+
+### 共享 state：直接 add_node
+
+父图和子图有**相同名字的字段**时，把编译好的子图直接传给 `add_node`，两边通过共享字段通信，不需要写转换代码：
+
+```py title="subgraph_shared.py"
+from typing import TypedDict
+
+
+class SubState(TypedDict):
+    foo: str  # 与父图共享
+    bar: str  # 子图私有，父图看不到
+
+
+def sub_1(state: SubState) -> dict:
+    return {"bar": "bar"}
+
+
+def sub_2(state: SubState) -> dict:
+    return {"foo": state["foo"] + state["bar"]}
+
+
+sub_builder = StateGraph(SubState)
+sub_builder.add_node(sub_1)
+sub_builder.add_node(sub_2)
+sub_builder.add_edge(START, "sub_1")
+sub_builder.add_edge("sub_1", "sub_2")
+sub_builder.add_edge("sub_2", END)
+subgraph = sub_builder.compile()
+
+
+class ParentState(TypedDict):
+    foo: str
+
+
+def node_1(state: ParentState) -> dict:
+    return {"foo": "hi! " + state["foo"]}
+
+
+parent = StateGraph(ParentState)
+parent.add_node("node_1", node_1)
+parent.add_node("node_2", subgraph)  # 编译好的子图直接当节点
+parent.add_edge(START, "node_1")
+parent.add_edge("node_1", "node_2")
+parent.add_edge("node_2", END)
+
+print(parent.compile().invoke({"foo": "foo"}))  # {'foo': 'hi! foobar'}
+```
+
+### 不同 schema：在节点里调用并转换状态
+
+父子图没有共同字段，或者想自己控制进出的数据时，在一个普通节点里调用子图，手动做状态转换：
+
+```py title="subgraph_call.py"
+class SubState(TypedDict):
+    bar: str
+    baz: str
+
+
+def s1(state: SubState) -> dict:
+    return {"baz": "baz"}
+
+
+def s2(state: SubState) -> dict:
+    return {"bar": state["bar"] + state["baz"]}
+
+
+sub_builder = StateGraph(SubState)
+sub_builder.add_node(s1)
+sub_builder.add_node(s2)
+sub_builder.add_edge(START, "s1")
+sub_builder.add_edge("s1", "s2")
+sub_builder.add_edge("s2", END)
+subgraph = sub_builder.compile()
+
+
+class ParentState(TypedDict):
+    foo: str
+
+
+def call_subgraph(state: ParentState) -> dict:
+    result = subgraph.invoke({"bar": state["foo"]})  # 父状态 → 子状态
+    return {"foo": result["bar"]}                    # 子状态 → 父状态
+
+
+parent = StateGraph(ParentState)
+parent.add_node("call_subgraph", call_subgraph)
+parent.add_edge(START, "call_subgraph")
+parent.add_edge("call_subgraph", END)
+
+print(parent.compile().invoke({"foo": "hi"}))  # {'foo': 'hibaz'}
+```
+
+| 方式 | 适用场景 |
+| --- | --- |
+| `add_node("x", subgraph)` | 父子图有共享字段，不需要转换 |
+| 在节点里 `subgraph.invoke(...)` | 字段完全不同，或需要自己转换输入输出 |
+
+### 嵌套多层
+
+子图里还可以再放子图，规则完全相同：
+
+```py title="subgraph_nested.py"
+class State(TypedDict):
+    foo: str
+
+
+def g1(state: State) -> dict:
+    return {"foo": state["foo"] + "-g"}
+
+
+grand_builder = StateGraph(State)
+grand_builder.add_node(g1)
+grand_builder.add_edge(START, "g1")
+grand_builder.add_edge("g1", END)
+grand = grand_builder.compile()
+
+child_builder = StateGraph(State)
+child_builder.add_node("grand", grand)   # 孙图放进子图
+child_builder.add_edge(START, "grand")
+child_builder.add_edge("grand", END)
+child = child_builder.compile()
+
+
+def p1(state: State) -> dict:
+    return {"foo": state["foo"] + "-p"}
+
+
+parent = StateGraph(State)
+parent.add_node(p1)
+parent.add_node("child", child)          # 子图放进父图
+parent.add_edge(START, "p1")
+parent.add_edge("p1", "child")
+parent.add_edge("child", END)
+
+print(parent.compile().invoke({"foo": "x"}))  # {'foo': 'x-p-g'}
+```
+
+### Command.PARENT：从子图跳回父图
+
+子图里的节点，可以让执行流直接跳到**父图**的某个节点：
+
+```py title="command_parent.py"
+import operator
+from typing import TypedDict, Annotated
+from langgraph.types import Command
+
+
+class State(TypedDict):
+    logs: Annotated[list[str], operator.add]
+
+
+def sub_a(state: State) -> Command:
+    return Command(
+        update={"logs": ["子图节点：跳回父图"]},
+        goto="parent_b",          # 父图中的节点
+        graph=Command.PARENT,     # 指明 goto 的目标在父图
+    )
+
+
+sub_builder = StateGraph(State)
+sub_builder.add_node(sub_a)
+sub_builder.add_edge(START, "sub_a")
+subgraph = sub_builder.compile()
+
+
+def parent_a(state: State) -> dict:
+    return {"logs": ["parent_a"]}
+
+
+def parent_b(state: State) -> dict:
+    return {"logs": ["parent_b"]}
+
+
+parent = StateGraph(State)
+parent.add_node(parent_a)
+parent.add_node("sub", subgraph)
+parent.add_node(parent_b)
+parent.add_edge(START, "parent_a")
+parent.add_edge("parent_a", "sub")
+parent.add_edge("parent_b", END)
+
+print(parent.compile().invoke({"logs": []}))
+# {'logs': ['parent_a', '子图节点：跳回父图', 'parent_b']}
+```
+
+这在多智能体场景里很常用：子图里的某个"专家"处理不了，就交还给父图里的调度节点。
+
+## 持久化
+
+不加任何配置时，图运行完就结束，状态不会保留。接上 **checkpointer** 之后，图在每个超步结束时都会保存一份状态快照（checkpoint），带来三个能力：多轮对话的记忆、中断后恢复、查看与回放历史。
+
+### checkpointer 与 thread_id
+
+```py title="checkpointer.py"
+from langgraph.graph import MessagesState
+from langgraph.checkpoint.memory import InMemorySaver
+from langchain.messages import AIMessage
+
+
+def echo(state: MessagesState) -> dict:
+    n = len(state["messages"])
+    return {"messages": [AIMessage(f"第 {n} 条消息后的回复：{state['messages'][-1].text}")]}
+
+
+builder = StateGraph(MessagesState)
+builder.add_node(echo)
+builder.add_edge(START, "echo")
+builder.add_edge("echo", END)
+
+graph = builder.compile(checkpointer=InMemorySaver())  # 编译时传入 checkpointer
+
+config = {"configurable": {"thread_id": "t1"}}          # thread_id 指明用哪一条会话线
+graph.invoke({"messages": [("user", "你好")]}, config)
+result = graph.invoke({"messages": [("user", "再见")]}, config)
+print([m.text for m in result["messages"]])
+# ['你好', '第 1 条消息后的回复：你好', '再见', '第 3 条消息后的回复：再见']
+
+# 换一个 thread_id，就是全新的会话
+result = graph.invoke({"messages": [("user", "新会话")]}, {"configurable": {"thread_id": "t2"}})
+print(len(result["messages"]))  # 2
+```
+
+- 第二次调用时，只需要传**新消息**，历史会自动从 checkpoint 里读出来，`add_messages` 负责把新消息追加上去。
+- `thread_id` 是必须提供的，它决定读写哪一条会话线。不同 `thread_id` 之间互不影响。
+
+### get_state 与 get_state_history
+
+```py title="get_state.py"
+snapshot = graph.get_state(config)
+
+print(snapshot.values)  # 当前状态的值
+print(snapshot.next)    # 下一步将执行的节点，运行结束时为空元组
+print(snapshot.config)  # 包含 thread_id、checkpoint_id
+```
+
+`StateSnapshot` 的字段：
+
+| 字段 | 含义 |
+| --- | --- |
+| `values` | 这个时刻的状态值 |
+| `next` | 接下来要执行的节点；为空表示已经结束 |
+| `config` | 定位这个快照的配置，含 `checkpoint_id` |
+| `metadata` | 元数据，如 `step`（第几步） |
+| `created_at` | 创建时间 |
+| `parent_config` | 上一个快照的配置 |
+| `tasks` | 待执行的任务 |
+| `interrupts` | 这个快照上挂起的中断 |
+
+`get_state_history` 按**从新到旧**的顺序返回这条会话线上的所有快照：
+
+```py title="state_history.py"
+history = list(graph.get_state_history(config))
+for snap in history:
+    print(snap.metadata["step"], snap.next)
+# 4 ()
+# 3 ('echo',)
+# 2 ('__start__',)
+# 1 ()
+# 0 ('echo',)
+# -1 ('__start__',)
+```
+
+### update_state：手动修改状态
+
+```py title="update_state.py"
+graph.update_state(config, {"messages": [("user", "（人工插入的消息）")]})
+```
+
+`update_state` 会生成一个新的快照，修改同样遵循 reducer 的规则（`messages` 是追加，不是覆盖）。
+
+### 从历史快照继续执行（回放）
+
+选中一个旧快照，把它的 `config` 传给 `invoke`，并且输入传 `None`，图就会从那个时刻重新往下执行：
+
+```py title="replay.py"
+history = list(graph.get_state_history(config))
+
+# 找到最早的、"消息已写入但 echo 尚未执行"的那个快照
+target = [h for h in history if h.next == ("echo",)][-1]
+
+result = graph.invoke(None, target.config)  # 从这个快照重新执行
+print([m.text for m in result["messages"]])
+# ['你好', '第 1 条消息后的回复：你好']
+```
+
+### PostgresSaver：把状态存进数据库
+
+`InMemorySaver` 只存在进程内存里，重启就没了。换成 `PostgresSaver`，只需要改创建 checkpointer 的那一行：
+
+```py title="postgres_saver.py"
+from langgraph.checkpoint.postgres import PostgresSaver
+
+with PostgresSaver.from_conn_string(DB_URI) as checkpointer:
+    checkpointer.setup()  # 第一次使用时建表，只需运行一次，重复运行也安全
+
+    graph = builder.compile(checkpointer=checkpointer)
+    graph.invoke({"messages": [("user", "你好")]}, {"configurable": {"thread_id": "pg-1"}})
+```
+
+<Callout type="warning" title="别忘了 setup()">
+第一次使用 `PostgresSaver` 必须调用 `setup()` 创建所需的表，否则运行时会因为找不到表而报错。
+</Callout>
+
+状态在数据库里，所以即使进程重启、重新连接，只要用同一个 `thread_id`，就能接着之前的状态继续。后面"人工审核"一章会用到这一点。异步场景用 `langgraph.checkpoint.postgres.aio` 里的 `AsyncPostgresSaver`，用法对应。
+
+### 子图的持久化模式
+
+子图默认继承父图的 checkpointer。编译子图时可以通过 `checkpointer` 参数调整：
+
+| 写法 | 行为 |
+| --- | --- |
+| 默认（不写） | 每次调用相互独立，从头开始；调用期间可以暂停和恢复 |
+| `compile(checkpointer=True)` | 子图在同一个线程里记得之前的调用，每次接着上一次继续 |
+| `compile(checkpointer=False)` | 不保存任何快照，像普通函数一样运行，不能暂停恢复 |
+
+## 长期记忆：Store
+
+checkpointer 保存的是**某一条会话线**的状态，换一个 `thread_id` 就看不到了。要跨会话保存信息（如用户偏好），用 **Store**。
+
+| 对比项 | checkpointer | Store |
+| --- | --- | --- |
+| 保存什么 | 图的状态快照 | 你主动写入的 JSON 文档 |
+| 作用范围 | 单个 `thread_id` | 跨会话，按 namespace 组织 |
+| 谁来读写 | 框架自动 | 你在节点里主动 `put` 和 `search` |
+
+### InMemoryStore 的基本接口
+
+记忆以 JSON 文档存放，用 `namespace`（元组，类似文件夹）加 `key`（类似文件名）定位：
+
+```py title="store_basic.py"
+from langgraph.store.memory import InMemoryStore
+
+store = InMemoryStore()
+ns = ("user_1", "memories")
+
+store.put(ns, "k1", {"text": "喜欢 Java", "type": "preference"})
+store.put(ns, "k2", {"text": "在学 React", "type": "learning"})
+
+item = store.get(ns, "k1")
+print(item.key, item.value)  # k1 {'text': '喜欢 Java', 'type': 'preference'}
+
+# 按条件过滤
+print([i.key for i in store.search(ns, filter={"type": "learning"})])  # ['k2']
+
+# 列出已有的 namespace
+print(store.list_namespaces(prefix=("user_1",)))  # [('user_1', 'memories')]
+
+store.delete(ns, "k2")
+print(store.get(ns, "k2"))  # None
+```
+
+| 方法 | 作用 |
+| --- | --- |
+| `put(namespace, key, value)` | 写入或覆盖一条记忆 |
+| `get(namespace, key)` | 按 key 读取，不存在返回 `None` |
+| `search(namespace, filter=, query=, limit=)` | 查询；`query` 需要配置向量索引才有效 |
+| `delete(namespace, key)` | 删除 |
+| `list_namespaces(prefix=)` | 列出 namespace |
+
+### compile(store=...) 与节点里的 runtime.store
+
+把 store 传给 `compile`，节点里就能通过 `runtime.store` 访问同一个 store。配合 `context` 传入 `user_id`，就可以让每个用户读写自己的 namespace：
+
+```py title="store_in_node.py"
+import uuid
+from dataclasses import dataclass
+from langgraph.graph import MessagesState
+from langgraph.runtime import Runtime
+from langchain.messages import AIMessage
+
+
+@dataclass
+class Context:
+    user_id: str
+
+
+def save(state: MessagesState, runtime: Runtime[Context]) -> dict:
+    runtime.store.put(
+        (runtime.context.user_id, "memories"),
+        str(uuid.uuid4()),
+        {"text": state["messages"][0].text},
+    )
+    return {}
+
+
+def recall(state: MessagesState, runtime: Runtime[Context]) -> dict:
+    items = runtime.store.search((runtime.context.user_id, "memories"))
+    return {"messages": [AIMessage("已知：" + "；".join(i.value["text"] for i in items))]}
+
+
+builder = StateGraph(MessagesState, context_schema=Context)
+builder.add_node(save)
+builder.add_node(recall)
+builder.add_edge(START, "save")
+builder.add_edge("save", "recall")
+builder.add_edge("recall", END)
+
+graph = builder.compile(store=InMemoryStore())
+
+print(graph.invoke({"messages": [("user", "我喜欢 Go")]}, context=Context("u1"))["messages"][-1].text)
+# 已知：我喜欢 Go
+print(graph.invoke({"messages": [("user", "我在北京")]}, context=Context("u1"))["messages"][-1].text)
+# 已知：我喜欢 Go；我在北京
+print(graph.invoke({"messages": [("user", "我在上海")]}, context=Context("u2"))["messages"][-1].text)
+# 已知：我在上海：不同用户的记忆互相隔离
+```
+
+### PostgresStore：存进数据库
+
+接口和 `InMemoryStore` 一致，只是换了存储后端：
+
+```py title="postgres_store.py"
+from langgraph.store.postgres import PostgresStore
+
+with PostgresStore.from_conn_string(DB_URI) as store:
+    store.setup()  # 第一次使用时建表
+
+    store.put(("user_1", "prefs"), "theme", {"value": "dark"})
+    print(store.get(("user_1", "prefs"), "theme").value)  # {'value': 'dark'}
+```
+
+### 给记忆加上语义检索
+
+默认只能按 key 取和按字段过滤。创建 store 时提供 `index` 配置，写入时就会自动向量化，`search` 才支持 `query` 参数按语义检索：
+
+```py title="postgres_store_index.py"
+from langchain_openai import OpenAIEmbeddings
+
+index = {
+    "dims": 1536,                                            # 向量维度，必须与 embedding 模型一致
+    "embed": OpenAIEmbeddings(model="text-embedding-3-small"),
+    "fields": ["text"],                                      # 对哪些字段做向量化；默认是整个值
+}
+
+with PostgresStore.from_conn_string(DB_URI, index=index) as store:
+    store.setup()
+
+    ns = ("user_1", "memories")
+    store.put(ns, "m1", {"text": "喜欢 Java 后端", "type": "preference"})
+    store.put(ns, "m2", {"text": "在学 React", "type": "learning"})
+    store.put(ns, "m3", {"text": "内部备注", "type": "note"}, index=False)  # 这一条不做向量化
+
+    for item in store.search(ns, query="后端开发", limit=2, filter={"type": "preference"}):
+        print(item.key, item.value["text"], item.score)
+```
+
+| 配置 | 含义 |
+| --- | --- |
+| `dims` | 向量维度，要和 embedding 模型的输出一致 |
+| `embed` | 向量化函数，可以是 LangChain 的 `Embeddings` 对象 |
+| `fields` | 对值里的哪些字段向量化，默认整个值 |
+| `put(..., index=False)` | 单条写入时跳过向量化 |
+
+<Callout type="warning" title="没有 index 配置时，语义检索不会生效">
+语义检索默认关闭，只有创建 store 时提供了 `index`，向量化才会发生。同样需要先调用 `setup()`，并且数据库里要有 pgvector 扩展。
+</Callout>
+
+`item.score` 在这里表示**相似度，越大越相似**。后面的 `PGVector` 返回的是距离，含义相反，要注意区分。
+
+<Callout type="tip" title="InMemoryStore 同样可以配置 index">
+`InMemoryStore(index={...})` 的写法和上面一致，适合在本地不连数据库时试验语义检索。
+</Callout>
+
+## 人工审核
+
+有些步骤不适合让模型自己做主，比如发布内容、写入记忆、执行有副作用的操作。`interrupt()` 可以让图在某个节点**暂停**，等人给出输入之后再继续。
+
+它依赖两样东西：
+
+1. 一个 checkpointer，用来保存暂停时的状态。
+2. 一个 `thread_id`，恢复时用同一个才能找回状态。
+
+### interrupt() 与 Command(resume=...)
+
+```py title="interrupt_basic.py"
+from typing import TypedDict
+from langgraph.types import interrupt, Command
+from langgraph.checkpoint.memory import InMemorySaver
+
+
+class State(TypedDict):
+    draft: str
+    approved: bool
+
+
+def write(state: State) -> dict:
+    return {"draft": "这是草稿"}
+
+
+def review(state: State) -> dict:
+    answer = interrupt({"question": "是否批准？", "draft": state["draft"]})  # 在这里暂停
+    return {"approved": answer == "yes"}  # 恢复后，answer 就是 resume 传入的值
+
+
+builder = StateGraph(State)
+builder.add_node(write)
+builder.add_node(review)
+builder.add_edge(START, "write")
+builder.add_edge("write", "review")
+builder.add_edge("review", END)
+
+graph = builder.compile(checkpointer=InMemorySaver())
+config = {"configurable": {"thread_id": "h1"}}
+
+# 第一次运行：执行到 interrupt 暂停
+result = graph.invoke({"draft": "", "approved": False}, config)
+print(result["__interrupt__"][0].value)
+# {'question': '是否批准？', 'draft': '这是草稿'}
+print(graph.get_state(config).next)  # ('review',)：停在 review
+
+# 第二次运行：用 Command 传入人的回复，图从暂停处继续
+result = graph.invoke(Command(resume="yes"), config)
+print(result)  # {'draft': '这是草稿', 'approved': True}
+```
+
+```mermaid title="暂停与恢复"
+graph TD
+  A[invoke 传入初始输入] --> B[执行到 interrupt]
+  B --> C[返回 __interrupt__，图挂起]
+  C --> D[人给出回复]
+  D --> E[invoke 传入 Command resume]
+  E --> F[interrupt 返回该值，节点继续执行]
+```
+
+- 暂停时，`invoke` 的返回值里多了 `__interrupt__` 字段，里面是 `Interrupt` 对象，`.value` 就是你传给 `interrupt()` 的内容，可以是任何能被 JSON 序列化的数据。
+- 恢复时传入 `Command(resume=...)`，这个值就成为 `interrupt()` 调用的**返回值**。
+- 两次调用必须用同一个 `thread_id`。
+
+### 静态断点：interrupt_before 与 interrupt_after
+
+编译时指定节点名，图会在该节点之前或之后暂停，不需要改节点代码：
+
+```py title="static_breakpoint.py"
+graph = builder.compile(
     checkpointer=InMemorySaver(),
+    interrupt_before=["review"],  # 进入 review 之前暂停
 )
-agent_config = {"configurable": {"thread_id": "middleware-demo"}, "recursion_limit": 30}
-result = agent.invoke({"messages": [("user", "查询南京天气，再创建一张学习工单。")]}, agent_config)
 
-while result.get("__interrupt__"):
-    payload = result["__interrupt__"][0].value
-    decisions = []
-    for action in payload["action_requests"]: # decisions 与请求保持相同顺序和数量
-        print(json.dumps(action, ensure_ascii=False, indent=2))
-        value = input("approve / reject：").strip().lower()
-        decisions.append(
-            {"type": "approve"} if value == "approve"
-            else {"type": "reject", "message": "用户拒绝执行。"}
-        )
-    result = agent.invoke(Command(resume={"decisions": decisions}), agent_config)
+config = {"configurable": {"thread_id": "h2"}}
+graph.invoke({"draft": "", "approved": False}, config)
+print(graph.get_state(config).next)  # ('review',)
 
-print(result["messages"][-1].content)
-~~~
+graph.invoke(None, config)  # 输入传 None，继续往下执行
+```
 
-batched 模式的 decisions 数量与顺序必须对应 action_requests，不能只给第一条请求一个决定。本例给每个工具显式配置 approve/reject；中间件也支持 edit 和 respond，但允许哪些决策应由业务逐项配置。未列入 interrupt_on 的工具会自动执行，需要新增工具时同步审查这份配置。
+静态断点按节点位置暂停，不能附带内容，也拿不到人的回复。所以它更适合调试，做人工审核优先使用 `interrupt()`。
 
-## 参考
+### 三种常见写法
 
-- [LangGraph 概览](https://docs.langchain.com/oss/python/langgraph/overview)
-- [检查点与线程](https://docs.langchain.com/oss/python/langgraph/persistence)
-- [流式输出](https://docs.langchain.com/oss/python/langgraph/streaming)
-- [动态中断与恢复](https://docs.langchain.com/oss/python/langgraph/interrupts)
-- [LangChain 人工审批](https://docs.langchain.com/oss/python/langchain/human-in-the-loop)
+**审批：用 Command 按回复跳转**
+
+```py title="approve_reject.py"
+from typing import Literal
+
+
+def review(state: State) -> Command[Literal["publish", "cancel"]]:
+    ok = interrupt({"draft": state["draft"], "action": "approve_or_reject"})
+    return Command(goto="publish" if ok else "cancel")
+
+
+# 恢复时：graph.invoke(Command(resume=False), config)  → 走 cancel 分支
+```
+
+**编辑：把人改过的内容写回状态**
+
+```py title="edit_state.py"
+def review(state: State) -> dict:
+    edited = interrupt({"draft": state["draft"], "hint": "可直接修改草稿"})
+    return {"draft": edited}
+
+
+# 恢复时：graph.invoke(Command(resume="修改后的草稿"), config)
+```
+
+**多次中断：一个节点里连续问几件事**
+
+```py title="multi_interrupt.py"
+class Form(TypedDict):
+    name: str
+    age: int
+
+
+def form(state: Form) -> dict:
+    name = interrupt("姓名？")
+    age = interrupt("年龄？")
+    return {"name": name, "age": age}
+
+
+# 第 1 次 invoke  → 暂停，__interrupt__ 的值是 "姓名？"
+# 第 2 次 invoke(Command(resume="小明"), config) → 再次暂停，值是 "年龄？"
+# 第 3 次 invoke(Command(resume=23), config)     → 完成，{'name': '小明', 'age': 23}
+```
+
+同一个节点里有多个 `interrupt()` 时，恢复值**按调用的先后顺序**一一对应。
+
+### 校验输入：用条件边回环
+
+人的输入可能不合法。不要在节点里写 `while True` 循环反复 `interrupt()`，推荐的做法是：每次只调用一次 `interrupt()`，把错误提示存进状态，再用条件边回到该节点：
+
+```py title="validate_input.py"
+class State(TypedDict):
+    question: str
+    age: int | None
+
+
+def ask(state: State) -> dict:
+    answer = interrupt(state["question"])
+    if isinstance(answer, int) and answer > 0:
+        return {"age": answer}
+    return {"age": None, "question": f"{answer!r} 不是有效年龄，请输入正整数："}
+
+
+def check(state: State):
+    return END if state["age"] is not None else "ask"  # 不合法就回到 ask 重新提问
+
+
+builder = StateGraph(State)
+builder.add_node(ask)
+builder.add_edge(START, "ask")
+builder.add_conditional_edges("ask", check)
+
+graph = builder.compile(checkpointer=InMemorySaver())
+config = {"configurable": {"thread_id": "d"}}
+
+graph.invoke({"question": "请输入年龄：", "age": None}, config)   # 暂停，问"请输入年龄："
+graph.invoke(Command(resume="abc"), config)                      # 暂停，问"'abc' 不是有效年龄……"
+print(graph.invoke(Command(resume=30), config))                  # 完成，age=30
+```
+
+### interrupt 的规则
+
+<Callout type="warning" title="interrupt 的规则">
+**1. 恢复时，节点会从头重新执行。** 中断之前的代码会再跑一遍，所以那部分代码必须是幂等的。例如：
+
+```py
+def risky(state):
+    print("节点开始执行")      # 暂停前打印一次，恢复后会再打印一次
+    answer = interrupt("确认？")
+    return {"status": str(answer)}
+```
+
+**2. 不要用裸 `try/except` 包住 `interrupt()`。** 它是靠抛出一个特殊异常来暂停的，吞掉异常就等于取消了暂停。
+
+**3. 不要条件性地跳过、重排节点里的 `interrupt()` 调用。** 恢复值是按调用顺序匹配的，顺序变了就会对错号。
+
+**4. 传给 `interrupt()` 的内容必须能被 JSON 序列化。**
+
+**5. 恢复时必须使用与暂停时相同的 `thread_id`。**
+</Callout>
+
+### 配合 PostgresSaver：重启后仍能恢复
+
+因为暂停时的状态存在数据库里，哪怕进程重启、连接断开，只要 `thread_id` 相同，就能接着恢复：
+
+```py title="interrupt_postgres.py"
+config = {"configurable": {"thread_id": "pg-1"}}
+
+# 第一段：运行到 interrupt 暂停，然后进程可以退出
+with PostgresSaver.from_conn_string(DB_URI) as checkpointer:
+    graph = builder.compile(checkpointer=checkpointer)
+    graph.invoke({"draft": "", "approved": False}, config)
+
+# 第二段：重新连接、重新编译图，用同一个 thread_id 恢复
+with PostgresSaver.from_conn_string(DB_URI) as checkpointer:
+    graph = builder.compile(checkpointer=checkpointer)
+    print(graph.get_state(config).next)  # ('review',)
+    graph.invoke(Command(resume="yes"), config)
+```
+
+## 流式输出
+
+图执行可能要好几步，流式输出能让你实时看到进度。`stream` 的 `stream_mode` 决定"流出什么"：
+
+| stream_mode | 流出的内容 |
+| --- | --- |
+| `values` | 每一步结束后的**完整状态**（第一个是输入状态） |
+| `updates` | 每个节点返回的**状态更新**，带节点名 |
+| `messages` | 节点里调用聊天模型产生的**逐 token 输出** |
+| `custom` | 你在节点里主动发出的**自定义数据** |
+
+### values 与 updates
+
+```py title="stream_basic.py"
+class State(TypedDict):
+    text: str
+
+
+def a(state: State) -> dict:
+    return {"text": state["text"] + "A"}
+
+
+def b(state: State) -> dict:
+    return {"text": state["text"] + "B"}
+
+
+builder = StateGraph(State)
+builder.add_node(a)
+builder.add_node(b)
+builder.add_edge(START, "a")
+builder.add_edge("a", "b")
+builder.add_edge("b", END)
+graph = builder.compile()
+
+for chunk in graph.stream({"text": ""}, stream_mode="values"):
+    print(chunk)
+# {'text': ''}
+# {'text': 'A'}
+# {'text': 'AB'}
+
+for chunk in graph.stream({"text": ""}, stream_mode="updates"):
+    print(chunk)
+# {'a': {'text': 'A'}}
+# {'b': {'text': 'AB'}}
+```
+
+### messages：逐 token 输出
+
+`messages` 模式会把图里任何位置的聊天模型输出逐块流出，每个元素是 `(消息块, 元数据)`，元数据里的 `langgraph_node` 告诉你它来自哪个节点：
+
+```py title="stream_messages.py"
+def call_model(state: MessagesState) -> dict:
+    return {"messages": [model.invoke(state["messages"])]}
+
+
+builder = StateGraph(MessagesState)
+builder.add_node("llm", call_model)
+builder.add_edge(START, "llm")
+builder.add_edge("llm", END)
+graph = builder.compile()
+
+for chunk, metadata in graph.stream(
+    {"messages": [("user", "介绍一下 LangGraph")]},
+    stream_mode="messages",
+):
+    if metadata["langgraph_node"] == "llm":  # 只显示来自 llm 节点的输出
+        print(chunk.text, end="", flush=True)
+```
+
+### custom：get_stream_writer
+
+节点里想汇报进度（"检索中……""评分中……"），用 `get_stream_writer` 拿到写入函数，再配合 `stream_mode="custom"`：
+
+```py title="stream_custom.py"
+from langgraph.config import get_stream_writer
+
+
+def a(state: State) -> dict:
+    writer = get_stream_writer()
+    writer({"progress": "a 开始"})
+    return {"text": state["text"] + "A"}
+
+
+for chunk in graph.stream({"text": ""}, stream_mode="custom"):
+    print(chunk)
+# {'progress': 'a 开始'}
+# {'progress': 'b 开始'}
+```
+
+### 同时使用多个 stream_mode
+
+`stream_mode` 可以传列表。默认格式下，每个元素是 `(模式名, 数据)` 的元组：
+
+```py title="stream_multi.py"
+for chunk in graph.stream({"text": ""}, stream_mode=["updates", "custom"]):
+    print(chunk)
+# ('custom', {'progress': 'a 开始'})
+# ('updates', {'a': {'text': 'A'}})
+# ('custom', {'progress': 'b 开始'})
+# ('updates', {'b': {'text': 'AB'}})
+```
+
+传入 `version="v2"` 可以得到统一的格式：每个元素都是带 `type`、`ns`、`data` 三个键的字典，不论用了几种模式、有没有子图，结构都一样，更便于处理：
+
+```py title="stream_v2.py"
+for part in graph.stream({"text": ""}, stream_mode=["updates", "custom"], version="v2"):
+    print(part)
+# {'type': 'custom', 'ns': (), 'data': {'progress': 'a 开始'}}
+# {'type': 'updates', 'ns': (), 'data': {'a': {'text': 'A'}}}
+# ...
+```
+
+<Callout type="note" title="version=v2 的版本要求">
+统一输出格式需要 LangGraph 1.1 及以上。
+</Callout>
+
+### subgraphs=True：观察子图内部
+
+默认情况下，子图被当作一个整体，只看得到它整体完成的更新。加上 `subgraphs=True`，子图内部节点的事件也会流出来，并带上命名空间，指明事件来自哪一层：
+
+```py title="stream_subgraphs.py"
+for chunk in parent_graph.stream({"text": ""}, stream_mode="updates", subgraphs=True):
+    print(chunk)
+# (('outer:<任务ID>',), {'inner': {'text': 'A'}})   子图内部的节点
+# ((), {'outer': {'text': 'A'}})                    父图层面的节点
+```
+
+命名空间元组为空表示来自父图，非空表示来自子图。
+
+### 处理中断的流式循环
+
+在 `updates` 模式下，中断会以 `__interrupt__` 键流出。恢复时再用 `Command` 作为输入继续流式调用：
+
+```py title="stream_interrupt.py"
+class State(TypedDict):
+    ok: bool
+
+
+def review(state: State) -> dict:
+    return {"ok": interrupt("批准？")}
+
+
+builder = StateGraph(State)
+builder.add_node(review)
+builder.add_edge(START, "review")
+builder.add_edge("review", END)
+graph = builder.compile(checkpointer=InMemorySaver())
+config = {"configurable": {"thread_id": "s"}}
+
+for chunk in graph.stream({"ok": False}, config, stream_mode="updates"):
+    print(chunk)
+# {'__interrupt__': (Interrupt(value='批准？', ...),)}
+
+for chunk in graph.stream(Command(resume=True), config, stream_mode="updates"):
+    print(chunk)
+# {'review': {'ok': True}}
+```
+
+### event streaming：stream_events（可选）
+
+LangGraph 1.2 新增了 `stream_events(..., version="v3")`。它返回一个运行对象，用不同的属性分别消费不同类型的数据，不必自己按 `stream_mode` 分支判断：
+
+```py title="stream_events.py"
+stream = graph.stream_events({"text": ""}, version="v3")
+
+for snapshot in stream.values:   # 每一步的完整状态
+    print(snapshot)
+
+print(stream.output)             # 最终输出
+
+# 遇到中断时：
+stream = graph.stream_events({"ok": False}, config, version="v3")
+for _ in stream.values:
+    pass
+print(stream.interrupted)        # True
+print(stream.interrupts)         # [Interrupt(...)]
+
+# 恢复：
+stream = graph.stream_events(Command(resume=True), config, version="v3")
+print(stream.output)
+```
+
+常用的属性有 `messages`、`values`、`subgraphs`、`output`、`interrupted` 和 `interrupts`。
+
+<Callout type="warning" title="这套接口目前标记为实验性">
+运行时会给出 `LangChainBetaWarning`，提示 v3 流协议仍是实验性的。生产代码里优先使用上面稳定的 `stream_mode`，想尝鲜再用 `stream_events`。
+</Callout>
+
+## pgserver 与 pgvector 基础
+
+### pgserver：pip 安装的内嵌 Postgres
+
+pgserver 让你不用单独安装和配置数据库：安装包里带了 Postgres 的二进制文件，并且自带 pgvector 扩展。
+
+```py title="pgserver_basic.py"
+import pgserver
+
+db = pgserver.get_server("./pgdata")   # 初始化（如需）并启动，返回服务句柄
+print(db.get_uri())                    # 连接串，交给 psycopg 或 SQLAlchemy 使用
+
+print(db.psql("select version();"))    # 直接执行 SQL
+```
+
+`get_server(pgdata, cleanup_mode='stop')` 的 `cleanup_mode` 决定进程结束时怎么处理：
+
+| cleanup_mode | 行为 |
+| --- | --- |
+| `'stop'`（默认） | 最后一个使用者退出时停止服务，数据目录保留 |
+| `'delete'` | 停止服务，并删除数据目录，适合测试 |
+| `None` | 不停止，也不删除 |
+
+- 多个进程对同一个数据目录调用 `get_server`，会共用同一个服务，最后一个退出时才停止。
+- 数据目录不存在时会自动创建，但它的**上级目录必须已存在**。
+
+<Callout type="note" title="pgserver 适合开发与测试">
+pgserver 的定位是让 Postgres 应用保持"pip 即可安装"，方便本地开发、测试和演示。正式上线请换成托管的或自己运维的 Postgres，业务代码只需要改连接串。
+</Callout>
+
+<Callout type="warning" title="安装前先确认平台与 Python 版本">
+pgserver 提供多平台的预编译包，但具体支持哪些 Python 版本取决于发布的轮子。`uv add pgserver` 装不上时，先换一个受支持的 Python 版本，或者改用本机已有的 Postgres（需要装好 pgvector 扩展）。
+</Callout>
+
+### 启用 pgvector
+
+```py title="create_extension.py"
+db.psql("create extension if not exists vector;")
+print(db.psql("select extversion from pg_extension where extname = 'vector';"))
+```
+
+
+### 连接串的两种写法
+
+`get_uri()` 返回的是 `postgresql://...` 形式，不同库要的前缀不同：
+
+| 使用方 | 连接串写法 |
+| --- | --- |
+| `PostgresSaver`、`PostgresStore`（直接用 psycopg） | `postgresql://...`，即 `get_uri()` 的原样输出 |
+| `PGVector`（通过 SQLAlchemy） | `postgresql+psycopg://...`，把前缀替换一下 |
+
+```py title="uri.py"
+DB_URI = db.get_uri()
+SA_URI = DB_URI.replace("postgresql://", "postgresql+psycopg://", 1)
+```
+
+### 一个 Postgres，三种角色
+
+```mermaid title="一个 Postgres 承担三种角色"
+graph LR
+  A[pgserver<br/>内嵌 Postgres + pgvector] --> B[PostgresSaver<br/>图状态与会话线]
+  A --> C[PostgresStore<br/>跨会话的长期记忆]
+  A --> D[PGVector<br/>知识库向量]
+```
+
+| 角色 | 类 | 保存什么 | 谁来写 |
+| --- | --- | --- | --- |
+| 图状态 | `PostgresSaver` | 每个超步的状态快照 | 框架自动写 |
+| 长期记忆 | `PostgresStore` | 用户级的小条目 | 你在节点里写 |
+| 知识库 | `PGVector` | 批量导入的文档块 | 你在入库脚本里写 |
+
+## 向量化与检索：PGVector
+
+### Embeddings 接口
+
+向量化由 `Embeddings` 对象完成，只有两个核心方法：
+
+```py title="embeddings.py"
+from langchain_openai import OpenAIEmbeddings
+
+embeddings = OpenAIEmbeddings(model="text-embedding-3-small")
+
+vector = embeddings.embed_query("什么是 StateGraph")            # 单条查询 → 一个向量
+vectors = embeddings.embed_documents(["文档一", "文档二"])       # 多条文档 → 向量列表
+
+print(len(vector))  # 向量维度，如 1536；PostgresStore 的 dims 要与此一致
+```
+
+兼容 OpenAI 协议的服务，可以通过 `base_url` 等参数接入；`PostgresStore` 的 `dims` 和这里的维度必须一致。
+
+### 切分文档
+
+文档要先切成块，再向量化。块太大，检索不精准；块太小，又会丢上下文。两个常用的切分器：
+
+```py title="splitters.py"
+from langchain_text_splitters import MarkdownHeaderTextSplitter, RecursiveCharacterTextSplitter
+
+md = "# 总览\n介绍。\n## 安装\n用 uv add 安装。\n## 使用\n调用 invoke。\n"
+
+# 按 Markdown 标题切分，标题会进入元数据
+header_splitter = MarkdownHeaderTextSplitter(headers_to_split_on=[("#", "h1"), ("##", "h2")])
+docs = header_splitter.split_text(md)
+print([(d.page_content, d.metadata) for d in docs])
+# [('介绍。', {'h1': '总览'}),
+#  ('用 uv add 安装。', {'h1': '总览', 'h2': '安装'}),
+#  ('调用 invoke。', {'h1': '总览', 'h2': '使用'})]
+
+# 按长度切分；块过长时可以在标题切分之后再切一次
+char_splitter = RecursiveCharacterTextSplitter(chunk_size=500, chunk_overlap=50)
+chunks = char_splitter.split_documents(docs)
+```
+
+`chunk_overlap` 让相邻块有一段重叠，避免一句话恰好被切断。
+
+### PGVector：创建与写入
+
+```py title="pgvector_store.py"
+from langchain_postgres import PGVector
+from langchain_core.documents import Document
+
+vector_store = PGVector(
+    embeddings=embeddings,
+    collection_name="docs",   # 集合名，相当于一张逻辑上的"表"
+    connection=SA_URI,        # SQLAlchemy 形式的连接串
+    use_jsonb=True,           # 元数据用 JSONB 存储，便于过滤
+)
+
+docs = [
+    Document(page_content="LangGraph 用 StateGraph 构建图", metadata={"source": "lg.mdx"}),
+    Document(page_content="pgvector 提供向量相似度检索", metadata={"source": "pg.mdx"}),
+    Document(page_content="Redis 可以做缓存", metadata={"source": "redis.mdx"}),
+]
+
+ids = vector_store.add_documents(docs, ids=["lg-1", "pg-1", "redis-1"])
+```
+
+写入时会自动调用 `embeddings` 向量化。**指定 `ids`，再次用相同 id 写入就是更新**，不会产生重复条目，入库脚本可以放心重复运行。
+
+### 检索
+
+```py title="pgvector_search.py"
+# 1. 相似度检索
+results = vector_store.similarity_search("StateGraph 怎么用", k=2)
+
+# 2. 带分数：分数是"距离"，越小越相似
+for doc, score in vector_store.similarity_search_with_score("StateGraph 怎么用", k=2):
+    print(doc.page_content, round(score, 3))
+
+# 3. 元数据过滤
+vector_store.similarity_search("检索", k=3, filter={"source": "pg.mdx"})
+vector_store.similarity_search("检索", k=3, filter={"source": {"$in": ["pg.mdx", "redis.mdx"]}})
+```
+
+<Callout type="warning" title="PGVector 的分数是距离，PostgresStore 的分数是相似度">
+`PGVector` 默认使用余弦距离，**分数越小越相似**；前面 `PostgresStore.search` 返回的 `score` 是**越大越相似**。两个分数不能直接比较，写阈值判断时要看清方向。
+</Callout>
+
+### 删除
+
+```py title="pgvector_delete.py"
+vector_store.delete(ids=["redis-1"])
+```
+
+### as_retriever：变成检索器
+
+`as_retriever()` 把向量库包装成 Runnable，输入问题字符串，输出文档列表，可以直接放进链或图里：
+
+```py title="retriever.py"
+retriever = vector_store.as_retriever(search_kwargs={"k": 2})
+docs = retriever.invoke("StateGraph 怎么用")
+
+# 换成最大边际相关（MMR）检索：在相关的基础上增加结果的多样性
+mmr_retriever = vector_store.as_retriever(
+    search_type="mmr",
+    search_kwargs={"k": 2, "fetch_k": 10},  # 先取 10 条候选，再从中挑 2 条
+)
+```
+
+## RAG：最小的检索增强图
+
+RAG 的核心就是两步：**先检索相关资料，再把资料交给模型回答**。用图表示就是两个节点：
+
+```mermaid title="最小的 RAG 图"
+graph LR
+  S[START] --> R[retrieve]
+  R --> G[generate]
+  G --> E[END]
+```
+
+```py title="rag_graph.py"
+from typing import TypedDict
+from langchain_core.documents import Document
+from langchain_core.prompts import ChatPromptTemplate
+from langgraph.graph import StateGraph, START, END
+
+
+class RAGState(TypedDict):
+    question: str
+    docs: list[Document]
+    answer: str
+
+
+prompt = ChatPromptTemplate.from_messages([
+    ("system", "只根据下面的资料回答；资料里没有就说不知道。\n\n资料：\n{context}"),
+    ("human", "{question}"),
+])
+
+
+def retrieve(state: RAGState) -> dict:
+    return {"docs": retriever.invoke(state["question"])}
+
+
+def generate(state: RAGState) -> dict:
+    context = "\n\n".join(doc.page_content for doc in state["docs"])
+    reply = (prompt | model).invoke({"context": context, "question": state["question"]})
+    return {"answer": reply.text}
+
+
+builder = StateGraph(RAGState)
+builder.add_node(retrieve)
+builder.add_node(generate)
+builder.add_edge(START, "retrieve")
+builder.add_edge("retrieve", "generate")
+builder.add_edge("generate", END)
+
+graph = builder.compile()
+result = graph.invoke({"question": "什么是 StateGraph？", "docs": [], "answer": ""})
+print(result["answer"])
+```
+
+### 接入对话历史与长期记忆
+
+这张最小的图不需要大改就能接上前面的能力：
+
+- **对话历史**：把 `messages` 放进状态，编译时加上 checkpointer，同一个 `thread_id` 下会自动累积（见"持久化"一章）。
+- **长期记忆**：在 `generate` 节点里，用 `runtime.store.search` 按问题取回相关记忆，拼进提示词即可：
+
+```py title="rag_with_memory.py"
+def generate(state: RAGState, runtime: Runtime[Context]) -> dict:
+    memories = runtime.store.search(
+        (runtime.context.user_id, "memories"),
+        query=state["question"],
+        limit=3,
+    )
+    memory_text = "\n".join(f"- {m.value['text']}" for m in memories)
+    context = "\n\n".join(doc.page_content for doc in state["docs"])
+    reply = (prompt | model).invoke({
+        "context": context + "\n\n用户信息：\n" + memory_text,
+        "question": state["question"],
+    })
+    return {"answer": reply.text}
+```
+
+知识库（`PGVector`）和用户记忆（`PostgresStore`）分开放，检索的对象不同：前者是你维护的文档，后者是用户自己的信息，各自独立更新、互不混杂。
+
+## 能力地图
+
+| 需求 | 用哪个接口 |
+| --- | --- |
+| 定义图里流动的数据 | `TypedDict` 状态，配合 `StateGraph(State)` |
+| 让多个节点的更新合并而不是覆盖 | `Annotated[类型, reducer]`，如 `operator.add` |
+| 维护消息列表 | `add_messages`、`MessagesState` |
+| 限制调用方能传入、拿到的字段 | `StateGraph(..., input_schema=, output_schema=)` |
+| 节点读取运行时数据（用户、store） | `(state, runtime: Runtime[Context])`，调用时传 `context=` |
+| 节点读取 `thread_id`、标签 | `(state, config: RunnableConfig)` |
+| 一串顺序节点的简写 | `add_sequence` |
+| 节点失败自动重试 | `add_node(..., retry_policy=RetryPolicy(...))` |
+| 缓存节点结果 | `add_node(..., cache_policy=CachePolicy(ttl=...))` 加 `compile(cache=...)` |
+| 固定的下一步 | `add_edge` |
+| 多个上游都完成后再继续 | `add_edge([节点, 节点], 目标)` |
+| 按状态分支 | `add_conditional_edges` |
+| 更新状态并跳转 | 节点返回 `Command(update=, goto=)` |
+| 模型调用工具的循环 | `ToolNode` 加 `tools_condition` |
+| 防止循环失控 | `config={"recursion_limit": n}`，捕获 `GraphRecursionError` |
+| 数量到运行时才确定的并行 | 路由函数返回 `Send(节点, 输入)` |
+| 封装一段独立流程 | 子图：`add_node("x", subgraph)` 或节点内 `subgraph.invoke` |
+| 子图跳回父图 | `Command(goto=, graph=Command.PARENT)` |
+| 多轮对话记忆、中断恢复 | `compile(checkpointer=...)` 加 `thread_id` |
+| 查看、回放、修改历史状态 | `get_state`、`get_state_history`、`update_state` |
+| 状态持久化到数据库 | `PostgresSaver.from_conn_string(...)`，先 `setup()` |
+| 跨会话的用户记忆 | `compile(store=...)`，节点里 `runtime.store.put/search` |
+| 记忆的语义检索 | `PostgresStore` 配置 `index={dims, embed, fields}` |
+| 在某一步等待人的输入 | `interrupt(内容)`，恢复用 `Command(resume=值)` |
+| 不改节点代码的断点 | `compile(interrupt_before=[...])` |
+| 校验人的输入 | 条件边回环，避免 `while True` |
+| 实时看到每一步 | `stream(stream_mode="values"/"updates")` |
+| 逐 token 输出 | `stream_mode="messages"` |
+| 节点内汇报进度 | `get_stream_writer()` 加 `stream_mode="custom"` |
+| 观察子图内部 | `stream(..., subgraphs=True)` |
+| 统一的流式输出格式 | `stream(..., version="v2")` |
+| 启动本地 Postgres | `pgserver.get_server(目录)`，`get_uri()` |
+| 启用向量类型 | `create extension if not exists vector;` |
+| 向量相似度排序 | `order by embedding <=> 查询向量` |
+| 文档切分 | `MarkdownHeaderTextSplitter`、`RecursiveCharacterTextSplitter` |
+| 文档向量化入库 | `PGVector(...).add_documents(docs, ids=...)` |
+| 向量检索与过滤 | `similarity_search`、`filter={...}` |
+| 把向量库变成检索器 | `as_retriever(search_kwargs={"k": n})` |
+| 检索增强生成 | `retrieve` 节点加 `generate` 节点 |

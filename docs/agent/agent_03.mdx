@@ -202,7 +202,7 @@ semantic_chunks = semantic.split_text(text)
 ## 统一的读取与切分函数
 
 把读取和切分合并成一个函数，输入文件路径，输出带 metadata 的 `Document` 列表。这里的 `Document` 只是个容器：文本放 `page_content`，来源、页码、标题层级放 `metadata`，这样检索出结果后才知道它出自哪里。
-
+<Details title="详细代码">
 ~~~py
 import json
 from pathlib import Path
@@ -281,7 +281,7 @@ def load_and_split(path: str) -> list[Document]:
 
     raise ValueError(f"暂不支持的文件格式: {suffix}")
 ~~~
-
+</Details>
 ## 向量化并存入 pgvector
 
 ### 建表
@@ -381,19 +381,3 @@ for content, meta, score in search("这份文档讲了什么"):
 ~~~sql
 CREATE INDEX ON knowledge_chunks USING hnsw (embedding vector_cosine_ops);
 ~~~
-
-## 小结
-
-- **格式决定切法**：MD 和 JSON 有天然结构，按结构切；TXT、Word、PDF 用递归切分，并把中文标点加进分隔符。
-- **metadata 一定要留**：来源、页码、标题层级不影响向量本身，但决定了检索结果能不能标注出处，事后补需要重新入库。
-- **chunk_size 别纠结**：先用经验值跑通，再用真实问题评估召回效果，有问题再调。
-- **语义切分按需上**：成本高，先和递归切分对比，效果没有明显差距就不必使用。
-- **框架会变**：LangChain 的社区加载器包已经停止维护，所以文件读取这一层我用的是 `pypdf`、`python-docx` 这些底层库，再包装成 `Document`，更稳定。
-
-## 参考资料
-
-- [LangChain：Recursive 文本切分](https://docs.langchain.com/oss/python/integrations/splitters/recursive_text_splitter)
-- [LangChain：Markdown 标题切分](https://docs.langchain.com/oss/python/integrations/splitters/markdown_header_metadata_splitter)
-- [LangChain：JSON 切分](https://docs.langchain.com/oss/python/integrations/splitters/recursive_json_splitter)
-- [LangChain：语义切分 SemanticChunker](https://python.langchain.com/docs/how_to/semantic-chunker)
-- [LangChain：OllamaEmbeddings](https://docs.langchain.com/oss/python/integrations/embeddings/ollama)

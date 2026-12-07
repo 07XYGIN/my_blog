@@ -1,0 +1,82 @@
+---
+title: 'Agent项目复盘02: 接入postgres'
+description: '短期记忆 使llm能够跟踪多轮对话、接入RunnableConfig隔离多用户会话'
+category: '复盘'
+tags: 'Agent,postgres'
+date: '2026-10-08'
+readTime: '7 分钟'
+author: 'Gin'
+IS_SHOW: TRUE
+---
+
+## 安装
+~~~bash
+pip install -U "psycopg[binary,pool]" langgraph langgraph-checkpoint-postgres
+~~~
+
+## 实现
+~~~py Server/main.py
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    async with AsyncConnectionPool(
+        DBURI, #postgresql
+        kwargs={"autocommit": True, "row_factory": dict_row},
+    ) as pool:
+        checkpointer = AsyncPostgresSaver(pool)
+        await checkpointer.setup() # 初始化表
+        app.state.checkpointer = checkpointer 存储在Request类中
+        yield
+
+app = FastAPI(lifespan=lifespan)
+
+@app.post("/chat")
+async def chat(request: Request,req: ChatRequest,userid: str = Depends(get_userid)):
+    inputs = {"messages": [HumanMessage(content=req.message)]}
+    checkpointer = request.app.state.checkpointer
+    return StreamingResponse(
+        AuraRunAgent(inputs,userid,checkpointer),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+~~~
+
+
+~~~py agent/main.py
+async def get_graph(checkpointer):
+        _graph = b.compile(checkpointer=checkpointer) # 传入检查点信息
+    return _graph
+
+async def AuraRunAgent(inputs,userId,checkpointer):
+    config: RunnableConfig = {
+        "configurable": {
+            "thread_id": userId, # 使用userId 隔离线程
+            "userId": userId,
+        }
+    }
+    graph = await get_graph(checkpointer) # 构建图时 传入checkpointer
+    ...
+~~~
+
+
+<Table>
+  <TableHeader>
+    <TableRow>
+      <TableHead>api</TableHead>
+      <TableHead>用途</TableHead>
+    </TableRow>
+  </TableHeader>
+  <TableBody>
+    <TableRow>
+      <TableCell>checkpointer.aget_state_history(thread_id) 返回迭代器</TableCell>
+      <TableCell>异步获取图的状态的历史记录</TableCell>
+    </TableRow>
+    <TableRow>
+      <TableCell>checkpointer.adelete_thread(thread_id)</TableCell>
+      <TableCell>删除全部聊天记录</TableCell>
+    </TableRow>
+  </TableBody>
+</Table>

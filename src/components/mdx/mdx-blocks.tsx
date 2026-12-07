@@ -8,6 +8,17 @@ import { FileTree } from "@/components/mdx/file-tree";
 import { MermaidDiagram } from "@/components/mdx/mermaid-diagram";
 import { CodeFigure } from "@/components/code-block";
 import { CodeTab, CodeTabs } from "@/components/mdx/code-tabs";
+import { Jump } from "@/components/mdx/jump";
+import {
+  Table,
+  TableBody,
+  TableCaption,
+  TableCell,
+  TableFooter,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
 import { uniqueHeadingId } from "@/lib/mdx-content";
 
 type CalloutKind = "note" | "tip" | "warning" | "danger" | "interview";
@@ -36,7 +47,23 @@ function textFromNode(node: React.ReactNode): string {
 export function getMdxComponents(headingCounts: Map<string, number>) {
   return {
     figure: CodeFigure,
-    table: MdxTable,
+    table: Table,
+    thead: TableHeader,
+    tbody: TableBody,
+    tfoot: TableFooter,
+    tr: TableRow,
+    th: TableHead,
+    td: TableCell,
+    caption: TableCaption,
+    Table,
+    TableHeader,
+    TableBody,
+    TableFooter,
+    TableHead,
+    TableRow,
+    TableCell,
+    TableCaption,
+    Jump,
     Callout,
     Tabs,
     TabsList,
@@ -63,10 +90,6 @@ export function getMdxComponents(headingCounts: Map<string, number>) {
     h5: createHeading("h5", headingCounts),
     h6: createHeading("h6", headingCounts),
   };
-}
-
-export function MdxTable({ children, ...props }: React.ComponentProps<"table">) {
-  return <div className="table-scroll"><table {...props}>{children}</table></div>;
 }
 
 export function Callout({ type = "note", title, children }: { type?: CalloutKind; title?: string; children: React.ReactNode }) {

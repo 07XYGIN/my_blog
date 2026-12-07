@@ -1,0 +1,216 @@
+---
+title: 'Agent项目复盘01: 基于langchain接入mcp'
+description: '为 Agent 接入 MCP 服务，以便调用其他厂商提供的工具'
+category: '复盘'
+tags: 'Agent,mcp,tool'
+date: '2026-10-07'
+readTime: '7 分钟'
+author: 'Gin'
+IS_SHOW: TRUE
+---
+
+关于原生mcp实现原理,移步至->[mcp-改变工具来源-保留调用循环](/blog/agent_01#mcp-%E6%94%B9%E5%8F%98%E5%B7%A5%E5%85%B7%E6%9D%A5%E6%BA%90-%E4%BF%9D%E7%95%99%E8%B0%83%E7%94%A8%E5%BE%AA%E7%8E%AF)。
+
+
+## 安装依赖
+~~~bash
+uv add "langchain[mcp]"
+~~~
+
+
+已**高德地图mcp服务为例** [快速接入高德地图 MCP Server](https://lbs.amap.com/api/mcp-server/summary)。
+
+## 配置mcp服务
+~~~py
+mcp_server_config = {
+    "mcpServers": {
+        "weather": {"url": "https://mcp.amap.com/mcp?key=your_amap_key"}, #远程服务
+        "math": {
+            "command": "uv",
+            "args": ["run", "-m", "/path/to/math_server.py"], # 本地服务
+        },
+        ...
+    }
+}
+
+
+async def main():
+    async with MCPAdapter(config) as adapter:
+        tools = await adapter.list_tools()
+        return tools
+~~~
+
+## 构建与编译图
+~~~py
+class AuraState(TypedDict):
+    messages: Annotated[list[BaseMessage], add_messages]
+    systemPrompt:BaseMessage
+
+def AuraMainNodeFirst(state:AuraState):
+    """
+    first node 配置系统提示词
+    
+    """
+    with open(p,"r",encoding="utf-8") as f:
+        content = f.read()
+    return {
+        "systemPrompt": SystemMessage(content=content)
+    }
+
+def build_second_node(all_tools):
+    """
+    second node 构建llm服务 绑定tool
+
+
+    """
+    basicLLM = ChatOpenAI(
+        model=llm_name,
+        temperature=0.1,
+        api_key=llm_key,
+        base_url=baseurl,
+        timeout=30,
+        max_tokens=2000,
+    )
+    model_with_tools = basicLLM.bind_tools(all_tools)
+
+    async def AuraMainNodeSecond(state: AuraState):
+        llm_messages = [state["systemPrompt"]] + state["messages"]
+        ai_result = await model_with_tools.ainvoke(llm_messages)
+        return {"messages": [ai_result]}
+
+    return AuraMainNodeSecond
+
+_graph = None
+async def get_graph():
+    """
+    构建图
+    
+    """
+    global _graph
+    if _graph is None:
+        mcp_tool_list = await mcp_main()
+        all_tools = list(tools) + mcp_tool_list
+        print([t.name for t in all_tools])  # 调试:确认 MCP 工具确实加载进来了
+
+        b = StateGraph(AuraState)
+        b.add_node("first", AuraMainNodeFirst)
+        b.add_node("second", build_second_node(all_tools))
+        b.add_node("tools", ToolNode(all_tools))
+        b.add_edge(START, "first")
+        b.add_edge("first", "second")
+        b.add_conditional_edges("second", tools_condition, {"tools": "tools", END: END})
+        b.add_edge("tools", "second")
+        _graph = b.compile()
+    return _graph
+
+
+
+
+async def AuraRunAgent(inputs):
+    """
+    入口函数
+    
+    """
+    graph = await get_graph()
+    async for chunk, metadata in graph.astream(inputs, stream_mode="messages"):
+        node = metadata.get("langgraph_node")
+        if node == "second" and chunk.content:
+            yield f"data: {json.dumps({'type':'token','content':chunk.content}, ensure_ascii=False)}\n\n"
+        elif node == "tools":
+            yield f"data: {json.dumps({'type':'tool','name':chunk.name,'content':chunk.content}, ensure_ascii=False)}\n\n"
+    yield "data: [DONE]\n\n"
+~~~
+
+<Details title="展开查看完整代码">
+~~~py mcp_config.py
+import asyncio
+
+from langchain.mcp import MCPAdapter
+
+config = {
+    "mcpServers": {
+        "weather": {"url": "https://mcp.amap.com/mcp?key=your_amap_key"},
+    }
+}
+
+async def main():
+    async with MCPAdapter(config) as adapter:
+        tools = await adapter.list_tools()
+        return tools
+~~~
+
+~~~py agent_main.py
+from config import *
+from typing import TypedDict,Annotated
+from agent.tool.tool import tools
+from agent.tool.mcp_config import main as mcp_main
+from langchain_core.messages import BaseMessage, SystemMessage, AIMessage
+from langgraph.constants import START, END
+from langgraph.graph import StateGraph,add_messages
+from langchain_openai import ChatOpenAI
+from langgraph.prebuilt import ToolNode, tools_condition
+from pathlib import Path
+import json
+p = Path(__file__).resolve().parent / "docs" / "systemprompt.md"
+
+class AuraState(TypedDict):
+    messages: Annotated[list[BaseMessage], add_messages]
+    systemPrompt:BaseMessage
+
+def AuraMainNodeFirst(state:AuraState):
+    with open(p,"r",encoding="utf-8") as f:
+        content = f.read()
+    return {
+        "systemPrompt": SystemMessage(content=content)
+    }
+
+def build_second_node(all_tools):
+    basicLLM = ChatOpenAI(
+        model=llm_name,
+        temperature=0.1,
+        api_key=llm_key,
+        base_url="https://hk.ergouzi.life/v1",
+        timeout=30,
+        max_tokens=2000,
+    )
+    model_with_tools = basicLLM.bind_tools(all_tools)
+
+    async def AuraMainNodeSecond(state: AuraState):
+        llm_messages = [state["systemPrompt"]] + state["messages"]
+        ai_result = await model_with_tools.ainvoke(llm_messages)
+        return {"messages": [ai_result]}
+
+    return AuraMainNodeSecond
+
+_graph = None
+
+async def get_graph():
+    global _graph
+    if _graph is None:
+        mcp_tool_list = await mcp_main()
+        all_tools = list(tools) + mcp_tool_list
+        print([t.name for t in all_tools])  # 调试:确认 MCP 工具确实加载进来了
+
+        b = StateGraph(AuraState)
+        b.add_node("first", AuraMainNodeFirst)
+        b.add_node("second", build_second_node(all_tools))
+        b.add_node("tools", ToolNode(all_tools))
+        b.add_edge(START, "first")
+        b.add_edge("first", "second")
+        b.add_conditional_edges("second", tools_condition, {"tools": "tools", END: END})
+        b.add_edge("tools", "second")
+        _graph = b.compile()
+    return _graph
+
+async def AuraRunAgent(inputs):
+    graph = await get_graph()
+    async for chunk, metadata in graph.astream(inputs, stream_mode="messages"):
+        node = metadata.get("langgraph_node")
+        if node == "second" and chunk.content:
+            yield f"data: {json.dumps({'type':'token','content':chunk.content}, ensure_ascii=False)}\n\n"
+        elif node == "tools":
+            yield f"data: {json.dumps({'type':'tool','name':chunk.name,'content':chunk.content}, ensure_ascii=False)}\n\n"
+    yield "data: [DONE]\n\n"
+~~~
+
+</Details>

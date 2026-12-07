@@ -122,7 +122,9 @@ def create_access_token(data: dict):
 | 返回项 | 功能与作用 |
 | --- | --- |
 | `figure` → `CodeFigure` | 为高亮代码块添加标题、语言和复制按钮；普通 figure 保留原内容 |
-| `table` → `MdxTable` | 给表格增加横向滚动容器 |
+| `table`、`thead`、`tbody`、`tr`、`th`、`td` | 将原生 Markdown 表格映射到 shadcn Table，并在窄屏下横向滚动 |
+| `Table`、`TableCaption`、`TableHeader`、`TableBody`、`TableFooter`、`TableRow`、`TableHead`、`TableCell` | 使用 shadcn 组件组合 MDX 表格 |
+| `Jump` | 用站内路由、页面锚点或远程 HTTP(S) 链接生成跳转按钮 |
 | `h1`、`h2`、`h3`、`h4`、`h5`、`h6` | 从标题文本生成去重 ID，供文章目录和锚点链接使用 |
 | `Callout` | 基于 shadcn Alert 的说明、提示、注意、警告和面试重点块 |
 | `Tabs` | 标签页容器，用 `defaultValue` 指定初始页 |
@@ -144,11 +146,40 @@ def create_access_token(data: dict):
 
 ### 表格
 
+普通对照表继续使用 Markdown 表格语法；需要表头、表尾或说明文字时，可以组合 shadcn 表格组件：
+
 ```mdx
-| 技术 | 用途 |
-| --- | --- |
-| Next.js | 页面与路由 |
-| MDX | 内容渲染 |
+<Table>
+  <TableCaption>常见页面技术</TableCaption>
+  <TableHeader>
+    <TableRow>
+      <TableHead>技术</TableHead>
+      <TableHead>用途</TableHead>
+    </TableRow>
+  </TableHeader>
+  <TableBody>
+    <TableRow>
+      <TableCell>Next.js</TableCell>
+      <TableCell>页面与路由</TableCell>
+    </TableRow>
+    <TableRow>
+      <TableCell>MDX</TableCell>
+      <TableCell>内容渲染</TableCell>
+    </TableRow>
+  </TableBody>
+</Table>
+```
+
+表格组件包括 `Table`、`TableCaption`、`TableHeader`、`TableBody`、`TableFooter`、`TableRow`、`TableHead` 和 `TableCell`，内容在窄屏下可横向滚动。
+
+### 跳转
+
+使用 `Jump` 显示站内路由或远程 HTTP(S) 链接。远程链接会在新标签页打开：
+
+```mdx
+<Jump href="/blog/sql-basics">阅读数据库公共知识</Jump>
+
+<Jump href="https://nextjs.org/docs">查看 Next.js 文档</Jump>
 ```
 
 ### LaTeX

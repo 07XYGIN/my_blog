@@ -1,40 +1,52 @@
 ---
-title: 'Agent项目复盘02: 接入postgres'
-description: '短期记忆 使llm能够跟踪多轮对话、接入RunnableConfig隔离多用户会话'
+title: 'Agent项目复盘02: postgres和checkpointer'
+description: '用 PostgreSQL 持久化 LangGraph 的对话状态,并按用户隔离'
 category: '复盘'
 tags: 'Agent,postgres'
 date: '2026-10-08'
 readTime: '7 分钟'
 author: 'Gin'
-IS_SHOW: TRUE
+IS_SHOW: true
 ---
 
+## 背景
+
+Agent 默认是"失忆"的:服务一重启,对话上下文就没了。LangGraph 提供了 **checkpointer** 机制,在图的每一步保存状态,再用 `thread_id` 区分不同会话。
+这篇记录我如何用 PostgreSQL 做持久化,并实现**不同用户之间的记忆隔离**。
+
+
 ## 安装
+
 ~~~bash
 pip install -U "psycopg[binary,pool]" langgraph langgraph-checkpoint-postgres
 ~~~
 
 ## 实现
+
+### 应用启动时创建连接池和 checkpointer
+
+连接池和 checkpointer 只需要创建一次,放在 FastAPI 的 `lifespan` 里,挂到 `app.state` 上供所有请求共用。
+
 ~~~py Server/main.py
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     async with AsyncConnectionPool(
-        DBURI, #postgresql
-        kwargs={"autocommit": True, "row_factory": dict_row},
+        DBURI,  # 形如 postgresql://user:pwd@host:5432/db
+        kwargs={"autocommit": True, "row_factory": dict_row},  # 官方要求的两个参数
     ) as pool:
         checkpointer = AsyncPostgresSaver(pool)
-        await checkpointer.setup() # 初始化表
-        app.state.checkpointer = checkpointer 存储在Request类中
+        await checkpointer.setup()  # 首次运行自动建表
+        app.state.checkpointer = checkpointer  # 挂到 app.state,请求里通过 request.app.state 获取
         yield
 
 app = FastAPI(lifespan=lifespan)
 
 @app.post("/chat")
-async def chat(request: Request,req: ChatRequest,userid: str = Depends(get_userid)):
+async def chat(request: Request, req: ChatRequest, userid: str = Depends(get_userid)):
     inputs = {"messages": [HumanMessage(content=req.message)]}
     checkpointer = request.app.state.checkpointer
     return StreamingResponse(
-        AuraRunAgent(inputs,userid,checkpointer),
+        AuraRunAgent(inputs, userid, checkpointer),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",
@@ -44,39 +56,43 @@ async def chat(request: Request,req: ChatRequest,userid: str = Depends(get_useri
     )
 ~~~
 
+### 编译图时传入 checkpointer,用 thread_id 隔离用户
+
+同一个 `thread_id` 对应同一份状态,所以把 `userId` 作为 `thread_id`,就能保证每个用户只读写自己的历史。
 
 ~~~py agent/main.py
-async def get_graph(checkpointer):
-        _graph = b.compile(checkpointer=checkpointer) # 传入检查点信息
-    return _graph
+def get_graph(checkpointer):
+    # b = StateGraph(State)
+    return b.compile(checkpointer=checkpointer)  # 编译时传入检查点
 
-async def AuraRunAgent(inputs,userId,checkpointer):
+async def AuraRunAgent(inputs, userId, checkpointer):
     config: RunnableConfig = {
         "configurable": {
-            "thread_id": userId, # 使用userId 隔离线程
+            "thread_id": userId,  # 用 userId 作为线程 ID,实现用户隔离(此处可以DIY)
             "userId": userId,
         }
     }
-    graph = await get_graph(checkpointer) # 构建图时 传入checkpointer
+    graph = get_graph(checkpointer)
     ...
 ~~~
 
+## 常用 API
 
 <Table>
   <TableHeader>
     <TableRow>
-      <TableHead>api</TableHead>
+      <TableHead>API</TableHead>
       <TableHead>用途</TableHead>
     </TableRow>
   </TableHeader>
   <TableBody>
     <TableRow>
-      <TableCell>checkpointer.aget_state_history(thread_id) 返回迭代器</TableCell>
-      <TableCell>异步获取图的状态的历史记录</TableCell>
+      <TableCell>graph.aget_state_history(config)</TableCell>
+      <TableCell>异步迭代返回该线程的历史状态</TableCell>
     </TableRow>
     <TableRow>
       <TableCell>checkpointer.adelete_thread(thread_id)</TableCell>
-      <TableCell>删除全部聊天记录</TableCell>
+      <TableCell>删除该线程下的全部检查点(即清空聊天记录)</TableCell>
     </TableRow>
   </TableBody>
 </Table>

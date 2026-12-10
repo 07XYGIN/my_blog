@@ -76,6 +76,39 @@ async def AuraRunAgent(inputs, userId, checkpointer):
     ...
 ~~~
 
+### 写入与查询
+
+~~~py
+embeddings = OllamaEmbeddings(
+    model="paraphrase-multilingual:latest",
+    base_url="http://localhost:11434",
+)
+
+async def init_memory_backends(pool):
+    store = AsyncPostgresStore(
+        conn=pool,
+        index={
+            "dims": 768, # 维度
+            "embed": embeddings, # 指定用于将文本转换为向量的嵌入函数/模型
+            "fields": ["content"], # 指定对数据中的哪个字段进行向量化
+            "distance_type": "cosine",# 指定向量相似度的计算方式为余弦相似度
+        },
+    )
+    await store.setup()
+
+
+
+# 写入
+store.aput((user_id, "memories"), key, {"content": text})
+
+# 查询
+
+results = await runtime.store.asearch(
+    (user_id, "memories"),          # namespace_prefix
+    query="用户喜欢什么食物",        # 自然语言查询
+    limit=5,
+)
+~~~
 ## 常用 API
 
 <Table>

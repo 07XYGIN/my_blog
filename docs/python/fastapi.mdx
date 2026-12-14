@@ -296,3 +296,16 @@ async def websocket_endpoint(websocket: WebSocket):
 | `websocket.send_text` | 发送文本消息 |
 | `WebSocketException` | ws异常 |
 | `WebSocketDisconnect` | 客户端断开连接 |
+
+
+## 生命周期
+
+~~~py
+@asynccontextmanager
+async def lifespan(app:Fastapi)
+    log.info("应用启动成功")
+    yield
+    log.info("应用已关闭")
+
+app = FastAPI(lifespan=lifespan)
+~~~

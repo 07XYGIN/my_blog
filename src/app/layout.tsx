@@ -9,6 +9,11 @@ import { getKnowledgeDocuments } from "@/lib/search";
 export const metadata: Metadata = {
   title: "技术笔记与项目",
   description: "我的个人技术博客，持续记录 Python、Java、数据库与 Agent 等工程实践，理解系统如何工作，沉淀技术判断。",
+  alternates: {
+    types: {
+      "application/rss+xml": "/feed.xml",
+    },
+  },
 };
 
 export default async function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {

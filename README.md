@@ -329,6 +329,8 @@ pnpm build:static
 
 国内访问地址：[https://gin-blog-gin-d0ghqbprg7d3819db.webapps.tcloudbase.com](https://gin-blog-gin-d0ghqbprg7d3819db.webapps.tcloudbase.com)
 
+RSS 订阅地址：[海外生产地址](https://xygin.vercel.app/feed.xml) · [国内访问地址](https://gin-blog-gin-d0ghqbprg7d3819db.webapps.tcloudbase.com/feed.xml)。RSS 条目的站点链接默认使用 `https://xygin.vercel.app`，可通过构建环境变量 `SITE_URL` 指定自定义域名。
+
 项目支持静态导出：
 
 ```bash

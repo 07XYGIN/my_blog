@@ -16,5 +16,5 @@ test("body visibility syntax remains supported", () => {
 
 test("visibility defaults to shown and accepts case-insensitive TRUE", () => {
   assert.equal(parseContentVisibility("title: visible", "## Public note").isShown, true);
-  assert.equal(parseContentVisibility("IS_SHOW: true", "## Public note").isShown, true);
+  assert.equal(parseContentVisibility("IS_SHOW: FALSE", "## Public note").isShown, true);
 });

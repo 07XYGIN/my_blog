@@ -32,13 +32,11 @@ export default async function AboutPage() {
     <main className="container editorial-page about-page" id="main-content">
       <header className="page-heading about-intro">
         <div>
-          <p className="section-kicker">About / 开发者与记录者</p>
           <h1>
-            你好，我是 Gin<span className="accent-dot">.</span>
+            
           </h1>
           <p>
-            前端开发。主要写前端工程实践和踩坑，也会记录 Python、Java、AI Agent
-            的学习笔记。
+            
           </p>
           <div className="about-contact">
             <a
@@ -57,38 +55,7 @@ export default async function AboutPage() {
             </a>
           </div>
         </div>
-        <div className="about-identity">
-          <div aria-hidden className="author-mark">
-            G<span>.</span>
-          </div>
-          <span>Frontend / Backend / Agent</span>
-        </div>
       </header>
-      <section className="about-section">
-        <div>
-          <p className="section-kicker">Focus</p>
-          <h2>关注的方向</h2>
-        </div>
-        <div className="focus-list">
-          {directions.map((direction) => (
-            <section key={direction.title}>
-              <h3>{direction.title}</h3>
-              <p>{direction.description}</p>
-              <span>{direction.stack}</span>
-            </section>
-          ))}
-        </div>
-      </section>
-      <section className="about-projects">
-        <div className="section-heading">
-
-          <Link className="text-link focus-ring" href="/projects">
-            全部项目
-            <ArrowRight size={15} />
-          </Link>
-        </div>
-        <ProjectList projects={featured} />
-      </section>
     </main>
   );
 }

@@ -45,11 +45,11 @@ export default async function SnippetsPage() {
   return (
     <main className="container editorial-page" id="main-content">
       <header className="page-heading">
-        <p className="section-kicker">Reference / 随用随查</p>
-        <h1>速查</h1>
-        <p>常用命令、代码和配置，按要解决的任务整理。</p>
+        {/* <p className="section-kicker">Reference / 随用随查</p> */}
+        {/* <h1>速查</h1>
+        <p>常用命令、代码和配置，按要解决的任务整理。</p> */}
       </header>
-      <SnippetExplorer snippets={items} />
+      {/* <SnippetExplorer snippets={items} /> */}
     </main>
   );
 }

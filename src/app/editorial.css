@@ -191,11 +191,11 @@ html.theme-fading *:not(.theme-toggle svg) {
   align-items: start;
 }
 .section-heading {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 16px;
-  min-height: 44px;
+justify-content: space-between;
+gap: 16px;
+min-height: 44px;
+display: flex;
+flex-direction: column;
 }
 .section-heading h2 {
   font-size: 18px;
@@ -329,7 +329,7 @@ html.theme-fading *:not(.theme-toggle svg) {
 }
 .author-mark {
   color: var(--text);
-  font-size: 36px;
+  font-size: 20px;
   font-weight: 750;
   line-height: 1;
   margin-bottom: 20px;
@@ -1025,4 +1025,10 @@ html.theme-fading *:not(.theme-toggle svg) {
   html {
     scroll-behavior: auto;
   }
+}
+
+
+.tags{
+  /* background-color: var(--color-muted-foreground); */
+  color:#a4aeab
 }

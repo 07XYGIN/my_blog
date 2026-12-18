@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
 import path from "node:path";
 import type { Metadata } from "next";
 import Link from "next/link";
@@ -8,15 +8,18 @@ import { MDXRemote } from "next-mdx-remote/rsc";
 import remarkGfm from "remark-gfm";
 import { Button } from "@/components/ui/button";
 import { headingId, tocFromSource } from "@/lib/mdx-content";
+import { getResume } from "@/lib/site";
+import { resumePdf } from "@/lib/resume.mjs";
 import "./resume.css";
 
-export const metadata: Metadata = {
-  title: "乔宇帅 · 职业履历 | Gin",
-  description: "乔宇帅的专业技能、工作与项目经历、教育背景。",
-};
+export async function generateMetadata(): Promise<Metadata> {
+  const { name } = await getResume();
+  return { title: name + " · 职业履历", description: name + "的专业技能、工作与项目经历、教育背景。" };
+}
 
 export default async function ResumePage() {
-  const source = await readFile(path.join(process.cwd(), "content/resume.md"), "utf8");
+  const { source, name, identity } = await getResume();
+  const hasPdf = existsSync(path.join(process.cwd(), "public", resumePdf));
   const sections = tocFromSource(source).filter((heading) => heading.level === 2);
 
   return (
@@ -25,17 +28,17 @@ export default async function ResumePage() {
         <Link className="focus-ring inline-flex items-center gap-2 text-sm text-[var(--muted)] hover:text-[var(--primary)]" href="/about">
           <ArrowLeft size={16} aria-hidden />返回关于
         </Link>
-        <Button asChild>
-          <a href="/resume/qiao-yushuai.pdf" download="乔宇帅-简历.pdf"><Download size={16} aria-hidden />下载 PDF</a>
-        </Button>
+        {hasPdf && <Button asChild>
+          <a href={resumePdf} download={name + "-简历.pdf"}><Download size={16} aria-hidden />下载 PDF</a>
+        </Button>}
       </div>
       <div className="resume-layout">
-        <article className="resume-document" aria-label="乔宇帅的简历">
+        <article className="resume-document" aria-label={name + "的简历"}>
           <MDXRemote
             source={source}
             options={{ mdxOptions: { format: "md", remarkPlugins: [remarkGfm] } }}
             components={{
-              p: ({ children }) => String(children).startsWith("男 / 3年开发经验") ? (
+              p: ({ children }) => String(children) === identity ? (
                 <p className="resume-identity"><UserRound size={15} aria-hidden />{children}</p>
               ) : <p>{children}</p>,
               a: ({ href, children }) => {

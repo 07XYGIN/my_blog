@@ -1,0 +1,288 @@
+<!DOCTYPE html><html lang="zh-CN"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>项目 — Gin.</title>
+  <script>
+    (function () {
+      var saved = localStorage.getItem('theme-mode');
+      var dark = saved ? saved === 'dark' : window.matchMedia('(prefers-color-scheme: dark)').matches;
+      if (dark) document.documentElement.classList.add('dark');
+    })();
+  </script>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script>tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        paper: 'rgb(var(--c-paper) / <alpha-value>)',
+        'paper-warm': 'rgb(var(--c-paper-warm) / <alpha-value>)',
+        ink: 'rgb(var(--c-ink) / <alpha-value>)',
+        'ink-muted': 'rgb(var(--c-ink-muted) / <alpha-value>)',
+        'ink-subtle': 'rgb(var(--c-ink-subtle) / <alpha-value>)',
+        rule: 'rgb(var(--c-rule) / <alpha-value>)',
+        accent: 'rgb(var(--c-accent) / <alpha-value>)',
+        'accent-soft': 'rgb(var(--c-accent-soft) / <alpha-value>)',
+      },
+      fontFamily: {
+        serif: ['"Noto Serif SC"', 'Georgia', 'serif'],
+        sans: ['"Inter"', '"Noto Sans SC"', 'sans-serif'],
+        mono: ['"JetBrains Mono"', 'monospace'],
+      },
+    },
+  },
+};
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;family=Noto+Serif+SC:wght@600;700&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>
+    :root {
+      --c-paper: 250 249 246;
+      --c-paper-warm: 242 239 233;
+      --c-ink: 24 24 27;
+      --c-ink-muted: 82 82 91;
+      --c-ink-subtle: 113 113 122;
+      --c-rule: 228 226 220;
+      --c-accent: 15 118 110;
+      --c-accent-soft: 230 244 241;
+    }
+    html.dark {
+      --c-paper: 20 19 17;
+      --c-paper-warm: 30 29 26;
+      --c-ink: 237 234 228;
+      --c-ink-muted: 168 162 158;
+      --c-ink-subtle: 120 113 108;
+      --c-rule: 42 40 36;
+      --c-accent: 45 212 191;
+      --c-accent-soft: 19 42 39;
+    }
+    .material-symbols-outlined {
+      display: inline-block; width: 1em; height: 1em; line-height: 1 !important;
+      box-sizing: content-box; overflow: hidden; white-space: nowrap; vertical-align: middle;
+    }
+    [hidden] { display: none !important; }
+    @keyframes settleIn {
+      from { opacity: 0; transform: translateY(6px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+    .motion-settle { animation: settleIn 200ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+    .tab-indicator { transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1), width 220ms cubic-bezier(0.22, 1, 0.36, 1); }
+  </style>
+</head>
+<body class="bg-paper text-ink font-sans antialiased transition-colors duration-200 selection:bg-accent-soft selection:text-accent">
+  <div class="min-h-[1024px] flex flex-col" data-stitch-vh="min-h-[1024px]===min-h-screen">
+    <header class="sticky top-0 z-20 bg-paper/95 backdrop-blur border-b border-rule transition-colors duration-200">
+      <div class="max-w-5xl mx-auto px-6 h-16 flex items-center justify-between gap-6">
+        <div class="flex items-center gap-10">
+          <a href="../notes/Notes.html" class="font-serif text-xl font-bold tracking-tight text-ink">
+            Gin<span class="text-accent">.</span>
+          </a>
+          <nav aria-label="主导航" class="flex items-center gap-6 text-sm">
+            <a href="../notes/Notes.html" class="font-medium text-ink-muted hover:text-ink transition-colors">笔记</a>
+            <a href="#" aria-current="page" class="font-semibold text-accent">项目</a>
+            <a href="../cheatsheets/Cheatsheets.html" class="font-medium text-ink-muted hover:text-ink transition-colors">速查</a>
+            <a href="../about/About.html" class="font-medium text-ink-muted hover:text-ink transition-colors">关于</a>
+          </nav>
+        </div>
+        <div class="flex items-center gap-2.5">
+          <a href="../notes/Notes.html" aria-label="搜索" class="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-paper-warm text-ink-muted hover:text-ink text-xs font-medium transition-all active:scale-95">
+            <span class="material-symbols-outlined text-sm" aria-hidden="true">search</span>
+            <span>搜索</span>
+          </a>
+          <button type="button" id="theme-toggle" aria-label="切换亮暗色模式" class="w-8 h-8 rounded-full bg-paper-warm text-ink-muted hover:text-ink inline-flex items-center justify-center transition-all active:scale-90">
+            <span id="theme-icon" class="material-symbols-outlined text-base" aria-hidden="true">dark_mode</span>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <main class="flex-1 w-full max-w-5xl mx-auto px-6 py-12">
+      <!-- 刊头：重点项目导读 -->
+      <section class="pb-12 border-b border-rule grid grid-cols-1 md:grid-cols-12 gap-8 items-start">
+        <div class="md:col-span-4 flex flex-col gap-2">
+          <span class="font-mono text-xs uppercase tracking-widest text-accent">Featured · 代表作品</span>
+          <span class="font-mono text-xs text-ink-subtle tabular-nums">React · Rust · ★ 214</span>
+        </div>
+        <article class="md:col-span-8 flex flex-col gap-4">
+          <h1 class="font-serif text-3xl font-bold leading-snug text-ink">
+            PulseBoard — 轻量级自托管服务器状态看板
+          </h1>
+          <p class="text-base text-ink-muted leading-relaxed">
+            单二进制探针内存占用低于 8MB，实时采集并展示主机 CPU、内存、磁盘与 Docker 容器健康度。不依赖外部数据库，一条命令即可在个人 VPS 上跑起来。
+          </p>
+          <div class="flex flex-wrap items-center gap-5 text-sm">
+            <a href="#pulseboard-demo" class="inline-flex items-center gap-1.5 font-medium text-accent hover:underline group">
+              <span>在线演示</span>
+              <span class="material-symbols-outlined text-base transition-transform duration-200 group-hover:translate-x-0.5 group-hover:-translate-y-0.5" aria-hidden="true">arrow_outward</span>
+            </a>
+            <a href="https://github.com" target="_blank" rel="noreferrer" class="font-medium text-ink-muted hover:text-ink transition-colors">查看源码 →</a>
+          </div>
+        </article>
+      </section>
+
+      <!-- 分类过滤 + 无边框编辑式项目名录 -->
+      <section class="pt-10 flex flex-col gap-8">
+        <div class="relative flex flex-wrap items-baseline justify-between gap-4 border-b border-rule pb-3">
+          <div role="tablist" aria-label="项目分类" id="projects-tablist" class="relative flex flex-wrap items-center gap-6 text-sm">
+            <button role="tab" data-category="all" aria-selected="true" class="font-semibold text-accent pb-3 -mb-3">全部</button>
+            <button role="tab" data-category="web" aria-selected="false" class="font-medium text-ink-muted hover:text-ink pb-3 -mb-3 transition-colors">Web 应用</button>
+            <button role="tab" data-category="cli" aria-selected="false" class="font-medium text-ink-muted hover:text-ink pb-3 -mb-3 transition-colors">CLI 工具</button>
+            <button role="tab" data-category="lib" aria-selected="false" class="font-medium text-ink-muted hover:text-ink pb-3 -mb-3 transition-colors">开源库</button>
+            <span id="tab-indicator" aria-hidden="true" class="tab-indicator absolute bottom-0 left-0 h-0.5 bg-accent rounded-full"></span>
+          </div>
+          <span id="projects-count" class="font-mono text-xs text-ink-subtle tabular-nums">5 个项目</span>
+        </div>
+
+        <div id="projects-list" class="divide-y divide-rule">
+          <article data-category="web" class="proj-item py-7 first:pt-2 grid grid-cols-1 md:grid-cols-12 gap-6 items-baseline">
+            <div class="md:col-span-3 flex flex-col gap-1 font-mono text-xs text-ink-subtle tabular-nums">
+              <span class="text-accent font-sans font-medium">Web 应用</span>
+              <span>Next.js · MDX · ★ 142</span>
+            </div>
+            <div class="md:col-span-9 flex flex-col gap-2">
+              <div class="flex items-baseline justify-between gap-4">
+                <h2 class="font-serif text-xl font-semibold text-ink">极简个人博客与知识库引擎</h2>
+                <a href="https://github.com" target="_blank" rel="noreferrer" class="text-xs font-medium text-accent hover:underline shrink-0">仓库 ↗</a>
+              </div>
+              <p class="text-sm text-ink-muted leading-relaxed">
+                基于 Next.js App Router 与本地 MDX 构建，支持全站 Cmd+K 检索、代码高亮复制与 RSS 自动生成，保持 Lighthouse 满分输出。
+              </p>
+            </div>
+          </article>
+
+          <article data-category="cli" class="proj-item py-7 grid grid-cols-1 md:grid-cols-12 gap-6 items-baseline">
+            <div class="md:col-span-3 flex flex-col gap-1 font-mono text-xs text-ink-subtle tabular-nums">
+              <span class="text-accent font-sans font-medium">CLI 工具</span>
+              <span>Go · ★ 89</span>
+            </div>
+            <div class="md:col-span-9 flex flex-col gap-2.5">
+              <div class="flex items-baseline justify-between gap-4">
+                <h2 class="font-serif text-xl font-semibold text-ink">EnvGuard CLI</h2>
+                <a href="https://github.com" target="_blank" rel="noreferrer" class="text-xs font-medium text-accent hover:underline shrink-0">仓库 ↗</a>
+              </div>
+              <p class="text-sm text-ink-muted leading-relaxed">
+                本地 .env 环境变量校验与加密同步工具，防止敏感密钥误提交到 Git 仓库，支持团队共享模板比对。
+              </p>
+              <code class="font-mono text-xs bg-paper-warm px-3 py-2 rounded text-ink w-fit">$ envguard check --strict</code>
+            </div>
+          </article>
+
+          <article data-category="lib" class="proj-item py-7 grid grid-cols-1 md:grid-cols-12 gap-6 items-baseline">
+            <div class="md:col-span-3 flex flex-col gap-1 font-mono text-xs text-ink-subtle tabular-nums">
+              <span class="text-accent font-sans font-medium">开源库</span>
+              <span>TypeScript · ★ 67</span>
+            </div>
+            <div class="md:col-span-9 flex flex-col gap-2.5">
+              <div class="flex items-baseline justify-between gap-4">
+                <h2 class="font-serif text-xl font-semibold text-ink">tiny-rate-limiter</h2>
+                <a href="https://github.com" target="_blank" rel="noreferrer" class="text-xs font-medium text-accent hover:underline shrink-0">文档 ↗</a>
+              </div>
+              <p class="text-sm text-ink-muted leading-relaxed">
+                零外部依赖的滑动窗口与令牌桶限流中间件，压缩后仅 1.8kB，适配 Edge Runtime、Cloudflare Workers 与标准 Node.js 服务。
+              </p>
+              <code class="font-mono text-xs bg-paper-warm px-3 py-2 rounded text-ink w-fit">npm i tiny-rate-limiter</code>
+            </div>
+          </article>
+
+          <article data-category="cli" class="proj-item py-7 grid grid-cols-1 md:grid-cols-12 gap-6 items-baseline">
+            <div class="md:col-span-3 flex flex-col gap-1 font-mono text-xs text-ink-subtle tabular-nums">
+              <span class="text-accent font-sans font-medium">CLI 工具</span>
+              <span>Python · ★ 45</span>
+            </div>
+            <div class="md:col-span-9 flex flex-col gap-2.5">
+              <div class="flex items-baseline justify-between gap-4">
+                <h2 class="font-serif text-xl font-semibold text-ink">PortSnap</h2>
+                <a href="https://github.com" target="_blank" rel="noreferrer" class="text-xs font-medium text-accent hover:underline shrink-0">仓库 ↗</a>
+              </div>
+              <p class="text-sm text-ink-muted leading-relaxed">
+                一键列出本地占用端口的进程树并支持交互式安全终止，告别记不住 lsof 与 netstat 参数的烦恼。
+              </p>
+              <code class="font-mono text-xs bg-paper-warm px-3 py-2 rounded text-ink w-fit">pipx run portsnap :3000</code>
+            </div>
+          </article>
+
+          <article data-category="lib" class="proj-item py-7 grid grid-cols-1 md:grid-cols-12 gap-6 items-baseline">
+            <div class="md:col-span-3 flex flex-col gap-1 font-mono text-xs text-ink-subtle tabular-nums">
+              <span class="text-accent font-sans font-medium">开源库</span>
+              <span>SQLite · Go · ★ 38</span>
+            </div>
+            <div class="md:col-span-9 flex flex-col gap-2">
+              <div class="flex items-baseline justify-between gap-4">
+                <h2 class="font-serif text-xl font-semibold text-ink">sqlite-litetask</h2>
+                <a href="https://github.com" target="_blank" rel="noreferrer" class="text-xs font-medium text-accent hover:underline shrink-0">仓库 ↗</a>
+              </div>
+              <p class="text-sm text-ink-muted leading-relaxed">
+                为小型独立项目设计的嵌入式异步任务队列，直接复用现有 SQLite 数据库，免去单独维护 Redis 的运维成本。
+              </p>
+            </div>
+          </article>
+        </div>
+      </section>
+    </main>
+
+    <footer class="border-t border-rule mt-12 transition-colors duration-200">
+      <div class="max-w-5xl mx-auto px-6 py-6 flex flex-wrap items-center justify-between gap-4 text-xs text-ink-subtle">
+        <p class="font-mono">© 2026 Gin. · 用代码记录思考与实践</p>
+        <div class="flex items-center gap-6">
+          <a href="https://github.com" target="_blank" rel="noreferrer" class="hover:text-ink transition-colors">GitHub</a>
+          <a href="mailto:xygin0708@163.com" class="font-mono hover:text-ink transition-colors">xygin0708@163.com</a>
+        </div>
+      </div>
+    </footer>
+  </div>
+
+  <script>
+    const themeToggle = document.getElementById('theme-toggle');
+    const themeIcon = document.getElementById('theme-icon');
+    function syncThemeIcon() {
+      themeIcon.textContent = document.documentElement.classList.contains('dark') ? 'light_mode' : 'dark_mode';
+    }
+    syncThemeIcon();
+    themeToggle.addEventListener('click', () => {
+      const isDark = document.documentElement.classList.toggle('dark');
+      localStorage.setItem('theme-mode', isDark ? 'dark' : 'light');
+      syncThemeIcon();
+    });
+
+    const tabs = document.querySelectorAll('#projects-tablist [role="tab"]');
+    const indicator = document.getElementById('tab-indicator');
+    const items = document.querySelectorAll('.proj-item');
+    const countEl = document.getElementById('projects-count');
+
+    function moveIndicator(tab) {
+      if (!indicator || !tab) return;
+      indicator.style.width = tab.offsetWidth + 'px';
+      indicator.style.transform = `translateX(${tab.offsetLeft}px)`;
+    }
+    requestAnimationFrame(() => moveIndicator(document.querySelector('#projects-tablist [aria-selected="true"]')));
+    window.addEventListener('resize', () => moveIndicator(document.querySelector('#projects-tablist [aria-selected="true"]')));
+
+    tabs.forEach((tab) => {
+      tab.addEventListener('click', () => {
+        const cat = tab.dataset.category;
+        tabs.forEach((t) => {
+          const active = t === tab;
+          t.setAttribute('aria-selected', String(active));
+          t.className = active
+            ? 'font-semibold text-accent pb-3 -mb-3'
+            : 'font-medium text-ink-muted hover:text-ink pb-3 -mb-3 transition-colors';
+        });
+        moveIndicator(tab);
+        let visible = 0;
+        items.forEach((item) => {
+          const show = cat === 'all' || item.dataset.category === cat;
+          item.hidden = !show;
+          if (show) {
+            item.classList.remove('motion-settle');
+            void item.offsetWidth;
+            item.classList.add('motion-settle');
+            visible++;
+          }
+        });
+        countEl.textContent = `${visible} 个项目`;
+      });
+    });
+  </script>
+
+
+</body></html>

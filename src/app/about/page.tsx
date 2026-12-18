@@ -1,61 +1,66 @@
-import { ArrowRight, ArrowUpRight, Mail } from "lucide-react";
-import { GitHubIcon } from "@/components/github-icon";
+import { ArrowUpRight, CodeXml, Mail } from "lucide-react";
 import Link from "next/link";
-import { ProjectList } from "@/components/project-list";
-import { getPosts } from "@/lib/posts";
+import { getSite } from "@/lib/site";
+import { getNowSnapshots } from "@/lib/now";
 import { getProjects } from "@/lib/projects";
+import { getPosts } from "@/lib/posts";
+import { getCodeSnippets } from "@/lib/snippets";
+import { CopyEmail } from "./copy-email";
+import styles from "./about.module.css";
 
-const directions = [
-  {
-    title: "Web 工程",
-    description: "从组件到页面，构建博客、管理端和客户端应用。",
-    stack: "React / Next.js / Vue / TypeScript / Tailwind CSS",
-  },
-  {
-    title: "后端与数据",
-    description: "接口设计、数据建模、持久化与缓存。",
-    stack: "Python / FastAPI / Java / Spring Boot / PostgreSQL / Redis",
-  },
-  {
-    title: "AI 应用与 Agent",
-    description: "围绕长期记忆、工具调用与流式响应。",
-    stack: "LangGraph / LangChain / pgvector",
-  },
-];
+export const metadata = { title: "关于" };
 
 export default async function AboutPage() {
-  const [posts, projects] = await Promise.all([getPosts(), getProjects()]);
-  const featured = projects.filter(
-    (project) => project.title === "Aura" || project.title === "Templates",
-  );
+  const [{ github, email, description }, projects, posts, snippets] = await Promise.all([
+    getSite(), getProjects(), getPosts(), getCodeSnippets(),
+  ]);
+  const [latest] = getNowSnapshots();
+
   return (
-    <main className="container editorial-page about-page" id="main-content">
-      <header className="page-heading about-intro">
-        <div>
-          <h1>
-            
-          </h1>
-          <p>
-            
-          </p>
-          <div className="about-contact">
-            <a
-              className="text-link focus-ring"
-              href="https://github.com/07XYGIN"
-              rel="noreferrer"
-              target="_blank"
-            >
-              <GitHubIcon size={16} />
-              GitHub
-              <ArrowUpRight size={14} />
-            </a>
-            <a className="text-link focus-ring" href="mailto:xygin0708@163.com">
-              <Mail size={16} />
-              xygin0708@163.com
-            </a>
-          </div>
+    <main className={"paper-page narrow " + styles.about} id="main-content">
+      <header>
+        <h1>关于</h1>
+        <div className={styles.contact}>
+          {github && <a href={github} target="_blank" rel="noreferrer"><CodeXml size={16} /> GitHub <ArrowUpRight size={13} /></a>}
+          {email && (
+            <div>
+              <a href={"mailto:" + email}><Mail size={16} />{email}</a>
+              <CopyEmail email={email} />
+            </div>
+          )}
         </div>
       </header>
+      <section>
+        <h2>这里记录什么</h2>
+        <p className={styles.lead}>{description}</p>
+        <p>目前收录了 <Link href="/blog">{posts.length} 篇笔记</Link>、<Link href="/projects">{projects.length} 个项目</Link>和 <Link href="/snippets">{snippets.length} 条速查</Link>。</p>
+      </section>
+      {latest && latest.focus.length > 0 && (
+        <section>
+          <h2>专注领域</h2>
+          <div className={styles.interests}>
+            {latest.focus.map(({ label, detail }) => <div key={label}><h3>{label}</h3><p>{detail}</p></div>)}
+          </div>
+          <p><Link href="/now">查看近况</Link> · <time dateTime={latest.date}>{latest.date}</time></p>
+        </section>
+      )}
+      {projects.length > 0 && (
+        <section>
+          <h2>项目与技术栈</h2>
+          <dl>
+            {projects.map(({ slug, title, stack }) => (
+              <div key={slug}>
+                <dt><Link href={"/projects/" + slug}>{title}</Link></dt>
+                <dd>{stack.join(" · ")}</dd>
+              </div>
+            ))}
+          </dl>
+        </section>
+      )}
+      <section>
+        <h2>更多记录</h2>
+        <p><Link href="/about/resume">职业履历</Link> · <Link href="/timeline">构建轨迹</Link> · <Link href="/now/archive">近况归档</Link></p>
+      </section>
     </main>
   );
 }

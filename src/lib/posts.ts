@@ -4,7 +4,7 @@ import { readFile, readdir } from "node:fs/promises";
 import path from "node:path";
 import { isVisibilityLine, parseContentVisibility } from "@/lib/content-visibility";
 import { headingsFromSource, stripMdxForSearch, tocFromSource, type TocItem } from "@/lib/mdx-content";
-import { categories, type Post, type PostCategory } from "@/lib/post-types";
+import type { Post } from "@/lib/post-types";
 
 export type PostDocument = Post & { source: string; toc: TocItem[] };
 export type SearchDocument = Post & { headings: string[]; text: string; preview: string };
@@ -45,14 +45,14 @@ function slugFromFile(file: string) {
 }
 
 function toPost(slug: string, metadata: Record<string, string>): Post {
-  const category = metadata.category as PostCategory;
-  if (!categories.includes(category)) throw new Error(`${slug} 使用了未知分类：${category}`);
+  const category = metadata.category?.trim();
+  if (!category) throw new Error(`${slug} 缺少文章分类`);
   return {
     slug,
     title: metadata.title,
     description: metadata.description,
     category,
-    tags: metadata.tags.split(",").map((tag) => tag.trim()),
+    tags: metadata.tags.split(",").map((tag) => tag.trim()).filter(Boolean),
     date: metadata.date,
     readTime: metadata.readTime,
     author: metadata.author,

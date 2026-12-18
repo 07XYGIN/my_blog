@@ -24,7 +24,7 @@ export async function generateMetadata({
   const snippet = await getCodeSnippet((await params).slug.join("/"));
   if (!snippet) notFound();
   return {
-    title: `${snippet.title} | 速查 | Gin`,
+    title: `${snippet.title} | 速查`,
     description: snippet.description,
   };
 }

@@ -1,8 +1,11 @@
-import { ArrowRight } from "lucide-react";
-import { GitHubIcon } from "@/components/github-icon";
+"use client";
+
+import { useState } from "react";
 import Link from "next/link";
-import { MotionArticle } from "@/components/motion-surface";
+import { ArrowUpRight } from "lucide-react";
+import { CategoryFilter } from "./category-filter";
 import type { Project, ProjectStatus } from "@/lib/projects";
+import styles from "./catalog.module.css";
 
 const statusLabels: Record<ProjectStatus, string> = {
   ACTIVE: "进行中",
@@ -19,54 +22,35 @@ export function ProjectStatusLabel({ status }: { status: ProjectStatus }) {
   );
 }
 
-export function ProjectList({ projects }: { projects: Project[] }) {
+type Item = Pick<Project, "slug" | "title" | "summary" | "stack" | "links" | "category">;
+
+export function ProjectList({ projects }: { projects: Item[] }) {
+  const [active, setActive] = useState("全部");
+  const options = ["全部", ...new Set(projects.map((project) => project.category))];
+  const visible = projects.filter((project) => active === "全部" || project.category === active);
+
   return (
-    <div className="project-grid">
-      {projects.map((project, index) => (
-        <MotionArticle
-          className="project-item"
-          id={project.slug}
-          index={index}
-          interactive
-          key={project.slug}
-        >
-          <div className="project-item-body">
-            <div className="section-heading">
-              <h2>
-                <Link className="focus-ring" href={`/projects/${project.slug}`}>
-                  {project.title}
-                </Link>
-              </h2>
-              <ProjectStatusLabel status={project.status} />
+    <section className={styles.projects} aria-label="项目名录">
+      <CategoryFilter label="项目分类" options={options} selected={active} onSelect={setActive} count={visible.length + " 个项目"} />
+      <div className={styles.rows} key={active}>
+        {visible.map((item) => (
+          <article className={styles.project} key={item.slug} id={item.slug}>
+            <div className={styles.metadata}>
+              <span className={styles.category}>{item.category}</span>
+              <span>{item.stack.slice(0, 2).join(" · ")}</span>
             </div>
-            <p>{project.summary}</p>
-            <div className="project-stack">
-              {project.stack.slice(0, 5).map((item) => (
-                <span key={item}>{item}</span>
-              ))}
-            </div>
-            <div className="project-actions">
-              <Link
-                className="text-link focus-ring"
-                href={`/projects/${project.slug}`}
-              >
-                项目记录
-                <ArrowRight size={15} />
-              </Link>
-              <a
-                aria-label={`查看 ${project.title} 源码`}
-                className="icon-button focus-ring"
-                href={project.links.source}
-                rel="noreferrer"
-                target="_blank"
-                title="GitHub 源码"
-              >
-                <GitHubIcon />
-              </a>
-            </div>
-          </div>
-        </MotionArticle>
-      ))}
-    </div>
+            <section>
+              <header>
+                <h2><Link href={"/projects/" + item.slug}>{item.title}</Link></h2>
+                <a className={styles.source} aria-label={item.title + " 仓库"} href={item.links.source} target="_blank" rel="noreferrer">
+                  仓库 <ArrowUpRight size={14} />
+                </a>
+              </header>
+              <p>{item.summary}</p>
+            </section>
+          </article>
+        ))}
+      </div>
+    </section>
   );
 }

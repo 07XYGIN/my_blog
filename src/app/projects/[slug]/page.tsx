@@ -24,7 +24,7 @@ export async function generateMetadata({
   const { slug } = await params;
   const project = (await getProjects()).find((item) => item.slug === slug);
   return project
-    ? { title: `${project.title} | 项目 | Gin`, description: project.summary }
+    ? { title: `${project.title} | 项目`, description: project.summary }
     : {};
 }
 

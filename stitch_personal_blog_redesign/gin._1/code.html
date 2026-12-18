@@ -1,0 +1,201 @@
+<!DOCTYPE html><html lang="zh-CN"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>关于</title>
+  <script>
+    (function () {
+      var saved = localStorage.getItem('theme-mode');
+      var dark = saved ? saved === 'dark' : window.matchMedia('(prefers-color-scheme: dark)').matches;
+      if (dark) document.documentElement.classList.add('dark');
+    })();
+  </script>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script>tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        paper: 'rgb(var(--c-paper) / <alpha-value>)',
+        'paper-warm': 'rgb(var(--c-paper-warm) / <alpha-value>)',
+        ink: 'rgb(var(--c-ink) / <alpha-value>)',
+        'ink-muted': 'rgb(var(--c-ink-muted) / <alpha-value>)',
+        'ink-subtle': 'rgb(var(--c-ink-subtle) / <alpha-value>)',
+        rule: 'rgb(var(--c-rule) / <alpha-value>)',
+        accent: 'rgb(var(--c-accent) / <alpha-value>)',
+        'accent-soft': 'rgb(var(--c-accent-soft) / <alpha-value>)',
+      },
+      fontFamily: {
+        serif: ['"Noto Serif SC"', 'Georgia', 'serif'],
+        sans: ['"Inter"', '"Noto Sans SC"', 'sans-serif'],
+        mono: ['"JetBrains Mono"', 'monospace'],
+      },
+    },
+  },
+};
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;family=Noto+Serif+SC:wght@600;700&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>
+    :root {
+      --c-paper: 250 249 246;
+      --c-paper-warm: 242 239 233;
+      --c-ink: 24 24 27;
+      --c-ink-muted: 82 82 91;
+      --c-ink-subtle: 113 113 122;
+      --c-rule: 228 226 220;
+      --c-accent: 15 118 110;
+      --c-accent-soft: 230 244 241;
+    }
+    html.dark {
+      --c-paper: 20 19 17;
+      --c-paper-warm: 30 29 26;
+      --c-ink: 237 234 228;
+      --c-ink-muted: 168 162 158;
+      --c-ink-subtle: 120 113 108;
+      --c-rule: 42 40 36;
+      --c-accent: 45 212 191;
+      --c-accent-soft: 19 42 39;
+    }
+    .material-symbols-outlined {
+      display: inline-block; width: 1em; height: 1em; line-height: 1 !important;
+      box-sizing: content-box; overflow: hidden; white-space: nowrap; vertical-align: middle;
+    }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body class="bg-paper text-ink font-sans antialiased transition-colors duration-200 selection:bg-accent-soft selection:text-accent">
+  <div class="min-h-[1024px] flex flex-col" data-stitch-vh="min-h-[1024px]===min-h-screen">
+    <header class="sticky top-0 z-20 bg-paper/95 backdrop-blur border-b border-rule transition-colors duration-200">
+      <div class="max-w-5xl mx-auto px-6 h-16 flex items-center justify-between gap-6">
+        <div class="flex items-center gap-10">
+          <a href="../notes/Notes.html" class="font-serif text-xl font-bold tracking-tight text-ink">
+            ·<span class="text-accent">.</span>
+          </a>
+          <nav aria-label="主导航" class="flex items-center gap-6 text-sm">
+            <a href="../notes/Notes.html" class="font-medium text-ink-muted hover:text-ink transition-colors">笔记</a>
+            <a href="../projects/Projects.html" class="font-medium text-ink-muted hover:text-ink transition-colors">项目</a>
+            <a href="../cheatsheets/Cheatsheets.html" class="font-medium text-ink-muted hover:text-ink transition-colors">速查</a>
+            <a href="#" aria-current="page" class="font-semibold text-accent">关于</a>
+          </nav>
+        </div>
+        <div class="flex items-center gap-2.5">
+          <a href="../notes/Notes.html" aria-label="搜索" class="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-paper-warm text-ink-muted hover:text-ink text-xs font-medium transition-all active:scale-95">
+            <span class="material-symbols-outlined text-sm" aria-hidden="true">search</span>
+            <span>搜索</span>
+          </a>
+          <button type="button" id="theme-toggle" aria-label="切换亮暗色模式" class="w-8 h-8 rounded-full bg-paper-warm text-ink-muted hover:text-ink inline-flex items-center justify-center transition-all active:scale-90">
+            <span id="theme-icon" class="material-symbols-outlined text-base" aria-hidden="true">dark_mode</span>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <main class="flex-1 w-full max-w-3xl mx-auto px-6 py-12">
+      <section class="pb-10 border-b border-rule flex flex-col gap-4">
+        <h1 class="font-serif text-3xl font-bold text-ink">关于</h1>
+        <div class="flex flex-wrap items-center gap-6 text-sm">
+          <a href="https://github.com" target="_blank" rel="noreferrer" class="inline-flex items-center gap-1.5 font-medium text-accent hover:underline">
+            <span class="material-symbols-outlined text-base" aria-hidden="true">code</span>
+            <span>GitHub</span>
+            <span class="material-symbols-outlined text-xs" aria-hidden="true">arrow_outward</span>
+          </a>
+          <div class="inline-flex items-center gap-2">
+            <a href="mailto:xygin0708@163.com" class="inline-flex items-center gap-1.5 font-mono text-accent hover:underline">
+              <span class="material-symbols-outlined text-base" aria-hidden="true">mail</span>
+              <span>xygin0708@163.com</span>
+            </a>
+            <button type="button" id="copy-email" class="font-mono text-xs px-2 py-0.5 rounded bg-paper-warm text-ink-subtle hover:text-accent transition-all active:scale-95">复制</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="py-10 border-b border-rule flex flex-col gap-4">
+        <h2 class="font-serif text-xl font-bold text-ink">这里记录什么</h2>
+        <p class="text-base text-ink-muted leading-relaxed">
+          最初只是为了把开发时反复遇到的问题记下来，免得下次再从头排查。后来写着写着，也开始有意识地把完整的思考过程、架构取舍和顺手的小工具整理出来。
+        </p>
+        <p class="text-sm text-ink-muted leading-relaxed">
+          比起追逐新概念，更关心技术栈在真实项目里能解决什么问题、边界在哪里。长篇复盘放在<a href="../notes/Notes.html" class="text-accent hover:underline">笔记</a>，自己造的轮子放在<a href="../projects/Projects.html" class="text-accent hover:underline">项目</a>，高频终端命令则收进<a href="../cheatsheets/Cheatsheets.html" class="text-accent hover:underline">速查</a>。
+        </p>
+      </section>
+
+      <section class="py-10 border-b border-rule flex flex-col gap-6">
+        <h2 class="font-serif text-xl font-bold text-ink">专注领域</h2>
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-5">
+          <div class="p-5 rounded-xl bg-paper-warm flex flex-col gap-2 transition-colors duration-200">
+            <h3 class="font-serif text-base font-semibold text-ink">前端与界面</h3>
+            <p class="text-xs text-ink-muted leading-relaxed">TypeScript、React、Next.js 与以可读性为先的排版实践。</p>
+          </div>
+          <div class="p-5 rounded-xl bg-paper-warm flex flex-col gap-2 transition-colors duration-200">
+            <h3 class="font-serif text-base font-semibold text-ink">后端与存储</h3>
+            <p class="text-xs text-ink-muted leading-relaxed">Go 命令行与微服务、PostgreSQL 索引调优与 SQLite。</p>
+          </div>
+          <div class="p-5 rounded-xl bg-paper-warm flex flex-col gap-2 transition-colors duration-200">
+            <h3 class="font-serif text-base font-semibold text-ink">工程与效率</h3>
+            <p class="text-xs text-ink-muted leading-relaxed">Docker 多阶段构建、Linux 主机运维与自动化发布。</p>
+          </div>
+        </div>
+      </section>
+
+      <section class="py-10 border-b border-rule flex flex-col gap-5">
+        <h2 class="font-serif text-xl font-bold text-ink">日常工具</h2>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-6 text-sm">
+          <div class="flex flex-col gap-1">
+            <span class="font-medium text-ink">编码与终端</span>
+            <span class="font-mono text-xs text-ink-muted">VS Code / Neovim · Ghostty · Zsh</span>
+          </div>
+          <div class="flex flex-col gap-1">
+            <span class="font-medium text-ink">本地环境与效率</span>
+            <span class="font-mono text-xs text-ink-muted">OrbStack · TablePlus · Raycast</span>
+          </div>
+        </div>
+      </section>
+
+      <section class="pt-10 flex flex-col gap-3">
+        <h2 class="font-serif text-xl font-bold text-ink">保持联系</h2>
+        <p class="text-sm text-ink-muted leading-relaxed">
+          如果文章里有疏漏，或者对某个开源小工具有想法，欢迎随时发邮件到
+          <a href="mailto:xygin0708@163.com" class="font-mono text-accent hover:underline">xygin0708@163.com</a>，也可以在
+          <a href="https://github.com" target="_blank" rel="noreferrer" class="text-accent hover:underline">GitHub</a> 上直接提 Issue。
+        </p>
+      </section>
+    </main>
+
+    <footer class="border-t border-rule mt-12 transition-colors duration-200">
+      <div class="max-w-5xl mx-auto px-6 py-6 flex flex-wrap items-center justify-between gap-4 text-xs text-ink-subtle">
+        <p class="font-mono">© 2026 · 用代码记录思考与实践</p>
+        <div class="flex items-center gap-6">
+          <a href="https://github.com" target="_blank" rel="noreferrer" class="hover:text-ink transition-colors">GitHub</a>
+          <a href="mailto:xygin0708@163.com" class="font-mono hover:text-ink transition-colors">xygin0708@163.com</a>
+        </div>
+      </div>
+    </footer>
+  </div>
+
+  <script>
+    const themeToggle = document.getElementById('theme-toggle');
+    const themeIcon = document.getElementById('theme-icon');
+    function syncThemeIcon() {
+      themeIcon.textContent = document.documentElement.classList.contains('dark') ? 'light_mode' : 'dark_mode';
+    }
+    syncThemeIcon();
+    themeToggle.addEventListener('click', () => {
+      const isDark = document.documentElement.classList.toggle('dark');
+      localStorage.setItem('theme-mode', isDark ? 'dark' : 'light');
+      syncThemeIcon();
+    });
+
+    const copyEmailBtn = document.getElementById('copy-email');
+    copyEmailBtn?.addEventListener('click', async () => {
+      try { await navigator.clipboard.writeText('xygin0708@163.com'); } catch (_) {}
+      copyEmailBtn.textContent = '已复制';
+      copyEmailBtn.classList.add('text-accent');
+      setTimeout(() => {
+        copyEmailBtn.textContent = '复制';
+        copyEmailBtn.classList.remove('text-accent');
+      }, 1400);
+    });
+  </script>
+
+
+</body></html>

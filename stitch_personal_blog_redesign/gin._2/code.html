@@ -1,0 +1,343 @@
+<!DOCTYPE html><html lang="zh-CN"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>文章 — Gin.</title>
+  <script>
+    (function () {
+      var saved = localStorage.getItem('theme-mode');
+      var dark = saved ? saved === 'dark' : window.matchMedia('(prefers-color-scheme: dark)').matches;
+      if (dark) document.documentElement.classList.add('dark');
+    })();
+  </script>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script>tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        paper: 'rgb(var(--c-paper) / <alpha-value>)',
+        'paper-warm': 'rgb(var(--c-paper-warm) / <alpha-value>)',
+        ink: 'rgb(var(--c-ink) / <alpha-value>)',
+        'ink-muted': 'rgb(var(--c-ink-muted) / <alpha-value>)',
+        'ink-subtle': 'rgb(var(--c-ink-subtle) / <alpha-value>)',
+        rule: 'rgb(var(--c-rule) / <alpha-value>)',
+        accent: 'rgb(var(--c-accent) / <alpha-value>)',
+        'accent-soft': 'rgb(var(--c-accent-soft) / <alpha-value>)',
+      },
+      fontFamily: {
+        serif: ['"Noto Serif SC"', 'Georgia', 'serif'],
+        sans: ['"Inter"', '"Noto Sans SC"', 'sans-serif'],
+        mono: ['"JetBrains Mono"', 'monospace'],
+      },
+    },
+  },
+};
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;family=Noto+Serif+SC:wght@600;700&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>
+    :root {
+      --c-paper: 250 249 246;
+      --c-paper-warm: 242 239 233;
+      --c-ink: 24 24 27;
+      --c-ink-muted: 82 82 91;
+      --c-ink-subtle: 113 113 122;
+      --c-rule: 228 226 220;
+      --c-accent: 15 118 110;
+      --c-accent-soft: 230 244 241;
+    }
+    html.dark {
+      --c-paper: 20 19 17;
+      --c-paper-warm: 30 29 26;
+      --c-ink: 237 234 228;
+      --c-ink-muted: 168 162 158;
+      --c-ink-subtle: 120 113 108;
+      --c-rule: 42 40 36;
+      --c-accent: 45 212 191;
+      --c-accent-soft: 19 42 39;
+    }
+    .material-symbols-outlined {
+      display: inline-block; width: 1em; height: 1em; line-height: 1 !important;
+      box-sizing: content-box; overflow: hidden; white-space: nowrap; vertical-align: middle;
+    }
+    html { scroll-behavior: smooth; }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body class="bg-paper text-ink font-sans antialiased transition-colors duration-200 selection:bg-accent-soft selection:text-accent">
+  <!-- 顶部阅读进度条 -->
+  <div class="fixed top-0 left-0 right-0 z-30 h-0.5 bg-transparent pointer-events-none">
+    <div id="read-progress" class="h-full bg-accent transition-[width] duration-150" style="width: 0%"></div>
+  </div>
+
+  <div class="min-h-[1024px] flex flex-col" data-stitch-vh="min-h-[1024px]===min-h-screen">
+    <header class="sticky top-0 z-20 bg-paper/95 backdrop-blur border-b border-rule transition-colors duration-200">
+      <div class="max-w-5xl mx-auto px-6 h-16 flex items-center justify-between gap-6">
+        <div class="flex items-center gap-10">
+          <a href="../notes/Notes.html" class="font-serif text-xl font-bold tracking-tight text-ink">
+            Gin<span class="text-accent">.</span>
+          </a>
+          <nav aria-label="主导航" class="flex items-center gap-6 text-sm">
+            <a href="../notes/Notes.html" aria-current="page" class="font-semibold text-accent">笔记</a>
+            <a href="../projects/Projects.html" class="font-medium text-ink-muted hover:text-ink transition-colors">项目</a>
+            <a href="../cheatsheets/Cheatsheets.html" class="font-medium text-ink-muted hover:text-ink transition-colors">速查</a>
+            <a href="../about/About.html" class="font-medium text-ink-muted hover:text-ink transition-colors">关于</a>
+          </nav>
+        </div>
+        <div class="flex items-center gap-2.5">
+          <a href="../notes/Notes.html" aria-label="搜索" class="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-paper-warm text-ink-muted hover:text-ink text-xs font-medium transition-all active:scale-95">
+            <span class="material-symbols-outlined text-sm" aria-hidden="true">search</span>
+            <span>搜索</span>
+          </a>
+          <button type="button" id="theme-toggle" aria-label="切换亮暗色模式" class="w-8 h-8 rounded-full bg-paper-warm text-ink-muted hover:text-ink inline-flex items-center justify-center transition-all active:scale-90">
+            <span id="theme-icon" class="material-symbols-outlined text-base" aria-hidden="true">dark_mode</span>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <main class="flex-1 w-full max-w-5xl mx-auto px-6 py-12">
+      <!-- 文章刊头 -->
+      <header class="pb-10 border-b border-rule max-w-3xl">
+        <div class="mb-6">
+          <a href="../notes/Notes.html" class="inline-flex items-center gap-1.5 text-xs font-medium text-ink-subtle hover:text-accent transition-colors group">
+            <span class="material-symbols-outlined text-sm transition-transform group-hover:-translate-x-0.5" aria-hidden="true">arrow_back</span>
+            <span>返回笔记</span>
+          </a>
+        </div>
+        <div class="flex flex-wrap items-center gap-3 font-mono text-xs text-ink-subtle mb-4">
+          <span class="text-accent font-medium">前端与工程</span>
+          <span>·</span>
+          <time datetime="2026-12-08" class="tabular-nums">2026.12.08</time>
+          <span>·</span>
+          <span>8 min read</span>
+        </div>
+        <h1 class="font-serif text-3xl sm:text-4xl font-bold leading-snug tracking-tight text-ink mb-5">
+          Next.js App Router 缓存机制与生产环境踩坑复盘
+        </h1>
+        <p class="text-base sm:text-lg text-ink-muted leading-relaxed">
+          把博客与内部后台迁到 App Router 之后，最容易让人困惑的往往不是某一个 API 的用法，而是多层缓存交织在一起时的失效时机。本文结合线上真实出现过的陈旧数据问题，梳理几条稳妥的实践边界。
+        </p>
+      </header>
+
+      <!-- 正文与右侧目录 -->
+      <div class="pt-12 grid grid-cols-1 lg:grid-cols-12 gap-12 items-start">
+        <article class="lg:col-span-8 max-w-none text-[16px] text-ink leading-[1.85] space-y-7">
+          <p class="text-ink-muted">
+            很多人第一次在生产环境遇到「数据库明明已经更新，刷新页面却还是旧内容」时，第一反应是去给 <code class="font-mono text-[13px] px-1.5 py-0.5 rounded bg-paper-warm text-ink">fetch</code> 加上 <code class="font-mono text-[13px] px-1.5 py-0.5 rounded bg-paper-warm text-ink">cache: &#39;no-store&#39;</code>。虽然问题立刻消失，但整条路由也顺带退化成了每次请求都重新计算的动态渲染，静态化带来的首屏优势几乎归零。
+          </p>
+
+          <blockquote class="bg-paper-warm border-l-2 border-accent px-5 py-4 rounded-r-lg text-sm text-ink-muted leading-relaxed transition-colors duration-200">
+            核心原则：Request Memoization、Data Cache 与 Full Route Cache 不是串联的开关，而是各自拥有独立生命周期的三个层级。
+          </blockquote>
+
+          <section id="sec-layers" class="pt-4 scroll-mt-24 space-y-4">
+            <h2 class="font-serif text-2xl font-bold text-ink">一、容易混淆的三层缓存边界</h2>
+            <p class="text-ink-muted">
+              在单次服务端渲染过程中，不同组件树节点如果发起了完全相同的 <code class="font-mono text-[13px] px-1.5 py-0.5 rounded bg-paper-warm text-ink">GET</code> 请求，React 会自动在当次渲染周期内去重，这就是 Request Memoization——它只在一次请求内有效，不会跨用户共享。
+            </p>
+            <p class="text-ink-muted">
+              真正决定「更新数据后别人会不会看到旧页面」的，是持久化在服务端磁盘或分布缓存中的 Data Cache 与 Full Route Cache：
+            </p>
+
+            <div class="overflow-x-auto pt-2 pb-2">
+              <table class="w-full text-left border-collapse text-sm">
+                <thead>
+                  <tr class="border-b border-rule text-xs font-mono text-ink-subtle uppercase">
+                    <th class="py-3 pr-4 font-medium">缓存层级</th>
+                    <th class="py-3 px-4 font-medium">作用域</th>
+                    <th class="py-3 pl-4 font-medium">主动失效方式</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-rule text-ink-muted">
+                  <tr>
+                    <td class="py-3 pr-4 font-medium text-ink">Request Memoization</td>
+                    <td class="py-3 px-4">单次请求渲染树</td>
+                    <td class="py-3 pl-4 font-mono text-xs">请求结束自动释放</td>
+                  </tr>
+                  <tr>
+                    <td class="py-3 pr-4 font-medium text-ink">Data Cache</td>
+                    <td class="py-3 px-4">跨请求 / 跨部署</td>
+                    <td class="py-3 pl-4 font-mono text-xs">revalidateTag / revalidatePath</td>
+                  </tr>
+                  <tr>
+                    <td class="py-3 pr-4 font-medium text-ink">Full Route Cache</td>
+                    <td class="py-3 px-4">静态路由 HTML 与 RSC</td>
+                    <td class="py-3 pl-4 font-mono text-xs">重新部署或触发按需校验</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          <section id="sec-revalidation" class="pt-6 scroll-mt-24 space-y-4">
+            <h2 class="font-serif text-2xl font-bold text-ink">二、按需失效的稳妥写法</h2>
+            <p class="text-ink-muted">
+              线上最常见的坑，是在查询层直接使用了数据库 ORM（例如 Prisma 或 Drizzle），而没有经过带有缓存标记的封装。此时页面在构建期被判定为静态路由，后续即使调用了 <code class="font-mono text-[13px] px-1.5 py-0.5 rounded bg-paper-warm text-ink">revalidateTag</code>，因为查询本身没有绑定 tag，路由产物依然不会刷新。
+            </p>
+            <p class="text-ink-muted">
+              更稳妥的做法是将只读查询统一收口到带标签的缓存函数中，并在变更操作完成后的 Server Action 里精确触发失效：
+            </p>
+
+            <div class="rounded-lg border border-rule bg-paper-warm overflow-hidden transition-colors duration-200">
+              <div class="flex items-center justify-between px-4 py-2.5 border-b border-rule text-xs font-mono text-ink-subtle">
+                <span>lib/notes.ts</span>
+                <button type="button" class="copy-code hover:text-accent transition-all active:scale-95" data-copy="import { unstable_cache, revalidateTag } from &#39;next/cache&#39;;
+
+export const getPublishedNotes = unstable_cache(
+  async () =&gt; db.notes.findMany({ where: { published: true } }),
+  [&#39;published-notes&#39;],
+  { tags: [&#39;notes&#39;], revalidate: 3600 }
+);
+
+export async function publishNote(id: string) {
+  await db.notes.update({ where: { id }, data: { published: true } });
+  revalidateTag(&#39;notes&#39;);
+}">复制代码</button>
+              </div>
+              <pre class="p-4 overflow-x-auto font-mono text-[13px] leading-relaxed text-ink"><code>import { unstable_cache, revalidateTag } from &#39;next/cache&#39;;
+
+export const getPublishedNotes = unstable_cache(
+  async () =&gt; db.notes.findMany({ where: { published: true } }),
+  [&#39;published-notes&#39;],
+  { tags: [&#39;notes&#39;], revalidate: 3600 }
+);
+
+export async function publishNote(id: string) {
+  await db.notes.update({ where: { id }, data: { published: true } });
+  revalidateTag(&#39;notes&#39;);
+}</code></pre>
+            </div>
+          </section>
+
+          <section id="sec-checklist" class="pt-6 scroll-mt-24 space-y-4">
+            <h2 class="font-serif text-2xl font-bold text-ink">三、上线前的三条检查清单</h2>
+            <ol class="list-decimal pl-5 space-y-3 text-ink-muted">
+              <li>
+                <strong class="font-semibold text-ink">先确认路由渲染模式：</strong>构建输出中标记为 <code class="font-mono text-[13px] px-1.5 py-0.5 rounded bg-paper-warm text-ink">○ Static</code> 的页面，在未配置重新验证前不会感知数据库变化。
+              </li>
+              <li>
+                <strong class="font-semibold text-ink">读缓存与写失效成对出现：</strong>所有挂载了 tag 的查询，必须在对应的写入接口或 Webhook 中找到成对的 <code class="font-mono text-[13px] px-1.5 py-0.5 rounded bg-paper-warm text-ink">revalidateTag</code>。
+              </li>
+              <li>
+                <strong class="font-semibold text-ink">用户态页面显式声明动态：</strong>涉及 Cookie、Session 或个人草稿的路由，直接读取 <code class="font-mono text-[13px] px-1.5 py-0.5 rounded bg-paper-warm text-ink">cookies()</code> 或设置 <code class="font-mono text-[13px] px-1.5 py-0.5 rounded bg-paper-warm text-ink">dynamic = &#39;force-dynamic&#39;</code>，避免误入共享缓存。
+              </li>
+            </ol>
+          </section>
+
+          <footer class="pt-10 mt-10 border-t border-rule space-y-8">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="px-2.5 py-1 rounded-md bg-paper-warm text-xs font-mono text-ink-muted">Next.js</span>
+              <span class="px-2.5 py-1 rounded-md bg-paper-warm text-xs font-mono text-ink-muted">App Router</span>
+              <span class="px-2.5 py-1 rounded-md bg-paper-warm text-xs font-mono text-ink-muted">缓存架构</span>
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-6 pt-6 border-t border-rule">
+              <a href="../notes/Notes.html" class="group flex flex-col gap-1">
+                <span class="font-mono text-xs text-ink-subtle">上一篇</span>
+                <span class="font-serif text-base font-semibold text-ink group-hover:text-accent transition-colors">
+                  Docker 多阶段构建实践：将 Node.js 镜像体积压缩 78%
+                </span>
+              </a>
+              <a href="../notes/Notes.html" class="group flex flex-col gap-1 sm:text-right">
+                <span class="font-mono text-xs text-ink-subtle">下一篇</span>
+                <span class="font-serif text-base font-semibold text-ink group-hover:text-accent transition-colors">
+                  PostgreSQL 复合索引与 EXPLAIN ANALYZE 调优笔记
+                </span>
+              </a>
+            </div>
+          </footer>
+        </article>
+
+        <!-- 右侧极简粘性目录 -->
+        <aside class="hidden lg:block lg:col-span-4 sticky top-24 pl-4 border-l border-rule space-y-6">
+          <div class="space-y-3">
+            <p class="font-mono text-xs uppercase tracking-widest text-ink-subtle">目录</p>
+            <nav aria-label="文章目录" class="flex flex-col gap-2.5 text-sm">
+              <a href="#sec-layers" class="toc-link text-accent font-medium transition-colors">一、容易混淆的三层缓存边界</a>
+              <a href="#sec-revalidation" class="toc-link text-ink-muted hover:text-ink transition-colors">二、按需失效的稳妥写法</a>
+              <a href="#sec-checklist" class="toc-link text-ink-muted hover:text-ink transition-colors">三、上线前的三条检查清单</a>
+            </nav>
+          </div>
+
+          <div class="pt-4 border-t border-rule">
+            <button type="button" id="copy-link" class="inline-flex items-center gap-1.5 text-xs font-medium text-ink-subtle hover:text-accent transition-all active:scale-95">
+              <span class="material-symbols-outlined text-sm" aria-hidden="true">link</span>
+              <span>复制文章链接</span>
+            </button>
+          </div>
+        </aside>
+      </div>
+    </main>
+
+    <footer class="w-full border-t border-rule mt-12 transition-colors duration-200">
+      <div class="max-w-5xl mx-auto px-6 py-8 flex flex-wrap items-center justify-between gap-4 text-xs text-ink-subtle">
+        <p class="font-mono">© 2026 Gin. · 用代码记录思考与实践</p>
+        <div class="flex items-center gap-6">
+          <a href="https://github.com" target="_blank" rel="noreferrer" class="hover:text-ink transition-colors">GitHub</a>
+          <a href="mailto:xygin0708@163.com" class="font-mono hover:text-ink transition-colors">xygin0708@163.com</a>
+        </div>
+      </div>
+    </footer>
+  </div>
+
+  <script>
+    const themeToggle = document.getElementById('theme-toggle');
+    const themeIcon = document.getElementById('theme-icon');
+    function syncThemeIcon() {
+      themeIcon.textContent = document.documentElement.classList.contains('dark') ? 'light_mode' : 'dark_mode';
+    }
+    syncThemeIcon();
+    themeToggle.addEventListener('click', () => {
+      const isDark = document.documentElement.classList.toggle('dark');
+      localStorage.setItem('theme-mode', isDark ? 'dark' : 'light');
+      syncThemeIcon();
+    });
+
+    const progressEl = document.getElementById('read-progress');
+    const sections = document.querySelectorAll('section[id^="sec-"]');
+    const tocLinks = document.querySelectorAll('.toc-link');
+    window.addEventListener('scroll', () => {
+      const h = document.documentElement;
+      const max = h.scrollHeight - h.clientHeight;
+      const pct = max > 0 ? Math.min(100, Math.max(0, (h.scrollTop / max) * 100)) : 0;
+      progressEl.style.width = pct.toFixed(1) + '%';
+
+      let currentId = sections[0]?.id;
+      sections.forEach((sec) => {
+        if (sec.getBoundingClientRect().top <= 160) currentId = sec.id;
+      });
+      tocLinks.forEach((link) => {
+        const active = link.getAttribute('href') === `#${currentId}`;
+        link.className = active
+          ? 'toc-link text-accent font-medium transition-colors'
+          : 'toc-link text-ink-muted hover:text-ink transition-colors';
+      });
+    }, { passive: true });
+
+    document.querySelectorAll('.copy-code').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        try { await navigator.clipboard.writeText(btn.dataset.copy || ''); } catch (_) {}
+        const orig = btn.textContent;
+        btn.textContent = '已复制';
+        btn.classList.add('text-accent');
+        setTimeout(() => {
+          btn.textContent = orig;
+          btn.classList.remove('text-accent');
+        }, 1400);
+      });
+    });
+
+    const copyLinkBtn = document.getElementById('copy-link');
+    copyLinkBtn?.addEventListener('click', async () => {
+      try { await navigator.clipboard.writeText(window.location.href); } catch (_) {}
+      const label = copyLinkBtn.querySelector('span:last-child');
+      if (label) {
+        label.textContent = '已复制链接';
+        setTimeout(() => { label.textContent = '复制文章链接'; }, 1400);
+      }
+    });
+  </script>
+
+
+</body></html>

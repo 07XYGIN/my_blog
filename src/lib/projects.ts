@@ -10,6 +10,8 @@ export type Project = {
   order: number;
   status: ProjectStatus;
   title: string;
+  subtitle?: string;
+  category: string;
   summary: string;
   stack: string[];
   links: { source: string; demo?: string };
@@ -51,6 +53,8 @@ function parseProject(file: string, filePath: string): Project {
     order: asNumber(metadata.order, "order", filePath),
     status,
     title: asString(metadata.title, "title", filePath),
+    subtitle: typeof metadata.subtitle === "string" ? metadata.subtitle : undefined,
+    category: asString(metadata.category, "category", filePath),
     summary: asString(metadata.summary, "summary", filePath),
     stack: asStringArray(metadata.stack, "stack", filePath),
     links: { source: links.source, demo: typeof links.demo === "string" ? links.demo : undefined },

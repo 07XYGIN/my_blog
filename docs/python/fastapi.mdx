@@ -6,7 +6,7 @@ tags: 'FastAPI,JWT,SQLAlchemy'
 date: '2026-08-06'
 readTime: '22 分钟'
 author: 'Gin'
-IS_SHOW: FALSE
+IS_SHOW: TRUE
 ---
 
 [FastAPI 官方文档(点击进入)](https://fastapi.tiangolo.com/zh/tutorial/first-steps/)
@@ -302,7 +302,7 @@ async def websocket_endpoint(websocket: WebSocket):
 
 ~~~py
 @asynccontextmanager
-async def lifespan(app:Fastapi)
+async def lifespan(app: FastAPI):
     log.info("应用启动成功")
     yield
     log.info("应用已关闭")

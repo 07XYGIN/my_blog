@@ -1,278 +1,105 @@
 "use client";
 
-import { ArrowRight, Braces, ChevronDown, Search, X } from "lucide-react";
+import { ArrowRight, Check, Copy, Search } from "lucide-react";
 import Link from "next/link";
-import { useState, type ReactNode } from "react";
-import { Input } from "@/components/ui/input";
-import { getSnippetCategory, groupSnippets } from "@/lib/snippet-groups";
+import { isValidElement, useEffect, useRef, useState, type ReactNode } from "react";
 import type { CodeSnippet } from "@/lib/snippets";
+import { groupSnippets } from "@/lib/snippet-groups";
+import styles from "./snippet-explorer.module.css";
 
-type SnippetItem = Omit<CodeSnippet, "source" | "toc"> & {
+type Snippet = Pick<CodeSnippet, "slug" | "title" | "description" | "language" | "tags"> & {
+  category: string;
   searchText: string;
   preview: ReactNode;
 };
 
-export function SnippetExplorer({ snippets }: { snippets: SnippetItem[] }) {
-  const [query, setQuery] = useState("");
-  const [language, setLanguage] = useState("");
-  const [tag, setTag] = useState("");
-  const [category, setCategory] = useState("");
-  const allGroups = groupSnippets(snippets);
-  const languages = [
-    ...new Set(snippets.map((snippet) => snippet.language)),
-  ].sort();
-  const tags = [...new Set(snippets.flatMap((snippet) => snippet.tags))].sort(
-    (a, b) => a.localeCompare(b, "zh-Hans-CN"),
+function codeText(node: ReactNode): string {
+  if (typeof node === "string" || typeof node === "number") return String(node);
+  if (Array.isArray(node)) return node.map(codeText).join("");
+  if (isValidElement<{ children?: ReactNode }>(node)) return codeText(node.props.children);
+  return "";
+}
+
+export function CodePreview({ children, language }: { children: ReactNode; language?: string }) {
+  const code = codeText(children).replace(/\n$/, "");
+  const [feedback, setFeedback] = useState("");
+  const timer = useRef<number>(undefined);
+  useEffect(() => () => clearTimeout(timer.current), []);
+
+  async function copy() {
+    clearTimeout(timer.current);
+    try {
+      await navigator.clipboard.writeText(code);
+      setFeedback("已复制");
+    } catch {
+      setFeedback("请手动复制");
+    }
+    timer.current = window.setTimeout(() => setFeedback(""), 1600);
+  }
+
+
+  return (
+    <div className={styles.command}>
+      {language && <span className={styles.language}>{language}</span>}
+      <pre tabIndex={0}><code>{children}</code></pre>
+      <button type="button" onClick={copy} aria-label={feedback || "复制代码"} title={feedback || "复制代码"}>
+        {feedback === "已复制" ? <Check size={16} /> : <Copy size={16} />}
+        <span aria-live="polite">{feedback}</span>
+      </button>
+    </div>
   );
-  const terms = query.toLowerCase().trim().split(/\s+/).filter(Boolean);
-  const visible = snippets.filter((snippet) => {
-    const text = [
-      snippet.title,
-      snippet.description,
-      getSnippetCategory(snippet),
-      snippet.language,
-      ...snippet.tags,
-      snippet.searchText,
-    ]
-      .join(" ")
-      .toLowerCase();
-    return (
-      (!language || snippet.language === language) &&
-      (!category || getSnippetCategory(snippet) === category) &&
-      (!tag || snippet.tags.includes(tag)) &&
-      terms.every((term) => text.includes(term))
-    );
-  });
-  const groups = groupSnippets(visible);
-  const filtered = Boolean(query || language || tag || category);
+}
+
+export function SnippetExplorer({ snippets }: { snippets: Snippet[] }) {
+  const [query, setQuery] = useState("");
+  const [topic, setTopic] = useState("");
+  const terms = query.trim().toLowerCase().split(/\s+/);
+  const matched = snippets.filter((item) => terms.every((term) => item.searchText.toLowerCase().includes(term)));
+  const groups = groupSnippets(matched);
+  const visible = groups.filter(({ category }) => !topic || category === topic);
 
   function reset() {
+    setTopic("");
     setQuery("");
-    setLanguage("");
-    setTag("");
-    setCategory("");
   }
 
   return (
-    <div className="reference-layout">
-      <aside className="reference-categories">
-        <h2>任务分类</h2>
-        <nav aria-label="速查分类">
-          <button
-            aria-pressed={!category}
-            className="focus-ring"
-            onClick={() => setCategory("")}
-            type="button"
-          >
-            <span>全部速查</span>
-            <span>{snippets.length}</span>
+    <>
+      <header className={styles.header}>
+        <h1>速查</h1>
+        <label>
+          <Search size={16} aria-hidden />
+          <input type="search" aria-label="过滤速查" placeholder="搜索代码、命令或标签"
+            value={query} onChange={(event) => setQuery(event.target.value)} />
+        </label>
+      </header>
+      <div className={styles.layout}>
+        <aside role="group" aria-label="速查分类">
+          <button type="button" aria-pressed={!topic} onClick={() => setTopic("")}>
+            全部速查<span>{matched.length}</span>
           </button>
-          {allGroups.map((group) => (
-            <button
-              aria-pressed={category === group.category}
-              className="focus-ring"
-              key={group.category}
-              onClick={() => setCategory(group.category)}
-              type="button"
-            >
-              <span>{group.category}</span>
-              <span>{group.items.length}</span>
+          {groupSnippets(snippets).map(({ category }) => (
+            <button type="button" key={category} aria-pressed={category === topic} onClick={() => setTopic(category)}>
+              {category}<span>{groups.find((group) => group.category === category)?.items.length ?? 0}</span>
             </button>
           ))}
-        </nav>
-      </aside>
-      <section aria-label="速查列表" className="min-w-0">
-        <div className="reference-mobile-category">
-          <label htmlFor="snippet-category">任务分类</label>
-          <select
-            className="focus-ring"
-            id="snippet-category"
-            onChange={(event) => setCategory(event.target.value)}
-            value={category}
-          >
-            <option value="">全部速查</option>
-            {allGroups.map((group) => (
-              <option key={group.category} value={group.category}>
-                {group.category} ({group.items.length})
-              </option>
-            ))}
-          </select>
-        </div>
-        <div className="reference-filters">
-          <div className="relative">
-            <Search
-              aria-hidden="true"
-              className="pointer-events-none absolute left-3 top-3 text-[var(--muted)]"
-              size={16}
-            />
-            <Input
-              aria-label="搜索速查"
-              className="h-10 pl-9 pr-10"
-              onChange={(event) => setQuery(event.target.value)}
-              placeholder="搜索任务、代码或关键字"
-              type="search"
-              value={query}
-            />
-            {query ? (
-              <button
-                aria-label="清空搜索"
-                className="focus-ring absolute right-1 top-1 flex size-8 items-center justify-center rounded-md text-[var(--muted)] hover:bg-[var(--surface-low)]"
-                onClick={() => setQuery("")}
-                title="清空搜索"
-                type="button"
-              >
-                <X size={15} />
-              </button>
-            ) : null}
-          </div>
-          <select
-            aria-label="按语言筛选"
-            className="focus-ring h-10 min-w-0 rounded-md border border-[var(--outline)] bg-[var(--surface)] px-3 text-sm"
-            onChange={(event) => setLanguage(event.target.value)}
-            value={language}
-          >
-            <option value="">全部语言</option>
-            {languages.map((item) => (
-              <option key={item} value={item}>
-                {item.toUpperCase()}
-              </option>
-            ))}
-          </select>
-          <select
-            aria-label="按主题筛选"
-            className="focus-ring h-10 min-w-0 rounded-md border border-[var(--outline)] bg-[var(--surface)] px-3 text-sm"
-            onChange={(event) => setTag(event.target.value)}
-            value={tag}
-          >
-            <option value="">全部主题</option>
-            {tags.map((item) => (
-              <option key={item} value={item}>
-                {item}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        <div className="flex min-h-14 items-center justify-between gap-4 text-xs text-[var(--muted)]">
-          <p aria-live="polite">
-            {filtered
-              ? `${visible.length} / ${snippets.length} 条`
-              : `${snippets.length} 条速查`}
-          </p>
-          {filtered ? (
-            <button
-              className="focus-ring inline-flex items-center gap-1 rounded px-2 py-1 hover:text-[var(--primary)]"
-              onClick={reset}
-              type="button"
-            >
-              <X size={13} />
-              重置筛选
-            </button>
-          ) : null}
-        </div>
-
-        {visible.length > 0 ? (
-          <div className="border-t border-[var(--outline)]">
-            {groups.map(({ category, items }) => (
-              <section
-                aria-label={`${category}速查`}
-                className="reference-group border-b border-[var(--outline)]"
-                id={`category-${category}`}
-                key={category}
-              >
-                <div className="flex items-baseline justify-between gap-3 border-b border-[var(--outline)] py-4">
-                  <h2 className="text-base font-semibold text-[var(--primary)]">
-                    {category}
-                  </h2>
-                  <span className="text-xs tabular-nums text-[var(--muted)]">
-                    {items.length} 条
-                  </span>
-                </div>
-                <div className="divide-y divide-[var(--outline)]">
-                  {items.map((snippet) => (
-                    <article
-                      className="scroll-mt-24 py-6"
-                      id={`snippet-${snippet.slug}`}
-                      key={snippet.slug}
-                    >
-                      <div className="flex items-start justify-between gap-4">
-                        <div className="min-w-0">
-                          <h3 className="break-words text-xl font-semibold leading-7">
-                            <Link
-                              className="focus-ring hover:text-[var(--primary)]"
-                              href={`/snippets/${snippet.slug}`}
-                            >
-                              {snippet.title}
-                            </Link>
-                          </h3>
-                          {snippet.description ? (
-                            <p className="mt-2 text-sm leading-6 text-[var(--muted)]">
-                              {snippet.description}
-                            </p>
-                          ) : null}
-                        </div>
-                        <Link
-                          aria-label={`查看详情：${snippet.title}`}
-                          className="icon-button focus-ring"
-                          href={`/snippets/${snippet.slug}`}
-                          title="查看详情"
-                        >
-                          <ArrowRight size={18} />
-                        </Link>
-                      </div>
-                      <div className="mt-3 flex flex-wrap items-center gap-2">
-                        <span className="tag teal">
-                          {snippet.language.toUpperCase()}
-                        </span>
-                        {snippet.tags
-                          .filter((item) => item !== category)
-                          .map((item) => (
-                            <span className="tag" key={item}>
-                              {item}
-                            </span>
-                          ))}
-                      </div>
-                      <details className="snippet-preview group mt-4">
-                        <summary className="focus-ring inline-flex cursor-pointer list-none items-center gap-2 rounded py-1 text-xs text-[var(--muted)] hover:text-[var(--primary)]">
-                          <ChevronDown
-                            className="shrink-0 transition-transform group-open:rotate-180"
-                            size={15}
-                          />
-                          代码预览
-                        </summary>
-                        <div className="prose-content snippet-prose min-w-0">
-                          {snippet.preview}
-                        </div>
-                      </details>
-                    </article>
-                  ))}
-                </div>
-              </section>
-            ))}
-          </div>
-        ) : (
-          <div className="border-y border-dashed border-[var(--outline)] py-16 text-center">
-            <Braces
-              aria-hidden="true"
-              className="mx-auto text-[var(--muted)]"
-              size={28}
-            />
-            <p className="mt-4 font-medium">
-              {snippets.length ? "没有匹配的速查" : "暂无速查内容"}
-            </p>
-            {filtered ? (
-              <button
-                className="focus-ring mt-4 inline-flex items-center gap-2 rounded px-3 py-2 text-sm text-[var(--primary)]"
-                onClick={reset}
-                type="button"
-              >
-                <X size={15} />
-                重置筛选
-              </button>
-            ) : null}
-          </div>
-        )}
-      </section>
-    </div>
+        </aside>
+        <section key={topic} aria-label="速查结果">
+          {visible.flatMap(({ items }) => items.map((item) => (
+            <article key={item.slug} id={"snippet-" + item.slug}>
+              <header>
+                <h2><Link href={"/snippets/" + item.slug}>{item.title} <ArrowRight size={16} /></Link></h2>
+                <span>{item.category} · {item.language}</span>
+              </header>
+              <p>{item.description}</p>
+              {item.preview}
+            </article>
+          )))}
+          {!visible.length && (
+            <p role="status">没有匹配的速查。<button type="button" onClick={reset}>清除筛选</button></p>
+          )}
+        </section>
+      </div>
+    </>
   );
 }

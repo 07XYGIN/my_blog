@@ -57,7 +57,7 @@ function toggleTheme() {
   clearTimeout(transitionTimer);
   if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
     root.classList.add("theme-fading");
-    transitionTimer = setTimeout(() => root.classList.remove("theme-fading"), 320);
+    transitionTimer = setTimeout(() => root.classList.remove("theme-fading"), 220);
   } else {
     root.classList.remove("theme-fading");
   }

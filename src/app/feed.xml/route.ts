@@ -1,6 +1,6 @@
 import { getPosts } from "@/lib/posts";
 
-const siteUrl = (process.env.SITE_URL ?? "https://xygin.vercel.app").replace(/\/+$/, "");
+import { getSite } from "@/lib/site";
 
 function escapeXml(value: string) {
   return value
@@ -14,7 +14,8 @@ function escapeXml(value: string) {
 export const dynamic = "force-static";
 
 export async function GET() {
-  const posts = await getPosts();
+  const [posts, { url: siteUrl, author, description }] = await Promise.all([getPosts(), getSite()]);
+  if (!siteUrl) throw new Error("请在简历中填写网站链接或设置 SITE_URL");
   const items = posts.map((post) => {
     const url = `${siteUrl}/blog/${encodeURIComponent(post.slug)}`;
     const pubDate = new Date(`${post.date}T00:00:00.000Z`).toUTCString();
@@ -32,9 +33,9 @@ export async function GET() {
   const xml = `<?xml version="1.0" encoding="UTF-8"?>
 <rss version="2.0">
   <channel>
-    <title>Gin | 技术笔记与项目</title>
+    <title>${escapeXml(author)} | 技术笔记与项目</title>
     <link>${escapeXml(siteUrl)}</link>
-    <description>我的个人技术博客，持续记录 Python、Java、数据库与 Agent 等工程实践。</description>
+    <description>${escapeXml(description)}</description>
     <language>zh-CN</language>
 ${items.join("\n")}
   </channel>

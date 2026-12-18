@@ -1,0 +1,306 @@
+<!DOCTYPE html><html lang="zh-CN"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>速查 — Gin.</title>
+  <script>
+    (function () {
+      var saved = localStorage.getItem('theme-mode');
+      var dark = saved ? saved === 'dark' : window.matchMedia('(prefers-color-scheme: dark)').matches;
+      if (dark) document.documentElement.classList.add('dark');
+    })();
+  </script>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script>tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        paper: 'rgb(var(--c-paper) / <alpha-value>)',
+        'paper-warm': 'rgb(var(--c-paper-warm) / <alpha-value>)',
+        ink: 'rgb(var(--c-ink) / <alpha-value>)',
+        'ink-muted': 'rgb(var(--c-ink-muted) / <alpha-value>)',
+        'ink-subtle': 'rgb(var(--c-ink-subtle) / <alpha-value>)',
+        rule: 'rgb(var(--c-rule) / <alpha-value>)',
+        accent: 'rgb(var(--c-accent) / <alpha-value>)',
+        'accent-soft': 'rgb(var(--c-accent-soft) / <alpha-value>)',
+      },
+      fontFamily: {
+        serif: ['"Noto Serif SC"', 'Georgia', 'serif'],
+        sans: ['"Inter"', '"Noto Sans SC"', 'sans-serif'],
+        mono: ['"JetBrains Mono"', 'monospace'],
+      },
+    },
+  },
+};
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;family=Noto+Serif+SC:wght@600;700&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>
+    :root {
+      --c-paper: 250 249 246;
+      --c-paper-warm: 242 239 233;
+      --c-ink: 24 24 27;
+      --c-ink-muted: 82 82 91;
+      --c-ink-subtle: 113 113 122;
+      --c-rule: 228 226 220;
+      --c-accent: 15 118 110;
+      --c-accent-soft: 230 244 241;
+    }
+    html.dark {
+      --c-paper: 20 19 17;
+      --c-paper-warm: 30 29 26;
+      --c-ink: 237 234 228;
+      --c-ink-muted: 168 162 158;
+      --c-ink-subtle: 120 113 108;
+      --c-rule: 42 40 36;
+      --c-accent: 45 212 191;
+      --c-accent-soft: 19 42 39;
+    }
+    .material-symbols-outlined {
+      display: inline-block; width: 1em; height: 1em; line-height: 1 !important;
+      box-sizing: content-box; overflow: hidden; white-space: nowrap; vertical-align: middle;
+    }
+    [hidden] { display: none !important; }
+    @keyframes settleIn {
+      from { opacity: 0; transform: translateY(6px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+    .motion-settle { animation: settleIn 200ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+  </style>
+</head>
+<body class="bg-paper text-ink font-sans antialiased transition-colors duration-200 selection:bg-accent-soft selection:text-accent">
+  <div class="min-h-[1024px] flex flex-col" data-stitch-vh="min-h-[1024px]===min-h-screen">
+    <header class="sticky top-0 z-20 bg-paper/95 backdrop-blur border-b border-rule transition-colors duration-200">
+      <div class="max-w-5xl mx-auto px-6 h-16 flex items-center justify-between gap-6">
+        <div class="flex items-center gap-10">
+          <a href="../notes/Notes.html" class="font-serif text-xl font-bold tracking-tight text-ink">
+            Gin<span class="text-accent">.</span>
+          </a>
+          <nav aria-label="主导航" class="flex items-center gap-6 text-sm">
+            <a href="../notes/Notes.html" class="font-medium text-ink-muted hover:text-ink transition-colors">笔记</a>
+            <a href="../projects/Projects.html" class="font-medium text-ink-muted hover:text-ink transition-colors">项目</a>
+            <a href="#" aria-current="page" class="font-semibold text-accent">速查</a>
+            <a href="../about/About.html" class="font-medium text-ink-muted hover:text-ink transition-colors">关于</a>
+          </nav>
+        </div>
+        <div class="flex items-center gap-2.5">
+          <a href="../notes/Notes.html" aria-label="搜索" class="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-paper-warm text-ink-muted hover:text-ink text-xs font-medium transition-all active:scale-95">
+            <span class="material-symbols-outlined text-sm" aria-hidden="true">search</span>
+            <span>搜索</span>
+          </a>
+          <button type="button" id="theme-toggle" aria-label="切换亮暗色模式" class="w-8 h-8 rounded-full bg-paper-warm text-ink-muted hover:text-ink inline-flex items-center justify-center transition-all active:scale-90">
+            <span id="theme-icon" class="material-symbols-outlined text-base" aria-hidden="true">dark_mode</span>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <main class="flex-1 w-full max-w-5xl mx-auto px-6 py-12">
+      <section class="pb-8 border-b border-rule flex flex-wrap items-center justify-between gap-4">
+        <h1 class="font-serif text-3xl font-bold text-ink">速查</h1>
+        <form role="search" class="relative w-full sm:w-72" onsubmit="return false;">
+          <input id="cheat-search" type="search" aria-label="过滤命令" placeholder="过滤命令，如 rebase、docker..." class="w-full pl-9 pr-3 py-1.5 rounded-lg bg-paper-warm border border-rule text-sm text-ink placeholder-ink-subtle focus:border-accent focus:ring-0 focus:outline-none transition-colors">
+          <span class="material-symbols-outlined text-base text-ink-subtle absolute left-3 top-2" aria-hidden="true">search</span>
+        </form>
+      </section>
+
+      <!-- 双栏：左侧目录索引 + 右侧纸感命令片段 -->
+      <section class="pt-10 grid grid-cols-1 md:grid-cols-12 gap-10 items-start">
+        <aside class="md:col-span-3 md:sticky md:top-24">
+          <div role="tablist" aria-label="速查分类" class="flex flex-col gap-1 text-sm">
+            <button role="tab" data-topic="all" aria-selected="true" class="flex items-center justify-between px-3 py-2 rounded-lg bg-accent-soft text-accent font-medium text-left transition-all duration-150">
+              <span>全部指令</span>
+              <span class="font-mono text-xs tabular-nums">4</span>
+            </button>
+            <button role="tab" data-topic="git" aria-selected="false" class="flex items-center justify-between px-3 py-2 rounded-lg text-ink-muted hover:bg-paper-warm hover:text-ink text-left transition-all duration-150">
+              <span>Git 协作</span>
+              <span class="font-mono text-xs tabular-nums">1</span>
+            </button>
+            <button role="tab" data-topic="docker" aria-selected="false" class="flex items-center justify-between px-3 py-2 rounded-lg text-ink-muted hover:bg-paper-warm hover:text-ink text-left transition-all duration-150">
+              <span>Docker 容器</span>
+              <span class="font-mono text-xs tabular-nums">1</span>
+            </button>
+            <button role="tab" data-topic="linux" aria-selected="false" class="flex items-center justify-between px-3 py-2 rounded-lg text-ink-muted hover:bg-paper-warm hover:text-ink text-left transition-all duration-150">
+              <span>Linux &amp; Nginx</span>
+              <span class="font-mono text-xs tabular-nums">2</span>
+            </button>
+          </div>
+        </aside>
+
+        <div class="md:col-span-9 divide-y divide-rule">
+          <article data-topic="git" class="cheat-card pb-8 flex flex-col gap-4">
+            <div class="flex items-baseline justify-between">
+              <h2 class="font-serif text-xl font-semibold text-ink">Git 变基与救砖</h2>
+              <span class="font-mono text-xs text-ink-subtle">~/.gitconfig</span>
+            </div>
+            <div class="flex flex-col gap-3">
+              <div class="flex flex-col gap-1.5">
+                <span class="text-sm text-ink-muted">合并最近 3 次提交记录</span>
+                <div class="flex items-center justify-between gap-3 px-4 py-2.5 rounded-lg bg-paper-warm transition-colors duration-200">
+                  <code class="font-mono text-sm text-ink"><span class="text-accent">$</span> git rebase -i HEAD~3</code>
+                  <button type="button" aria-label="复制命令" class="copy-btn text-ink-subtle hover:text-accent transition-transform active:scale-90" data-copy="git rebase -i HEAD~3">
+                    <span class="material-symbols-outlined text-base" aria-hidden="true">content_copy</span>
+                  </button>
+                </div>
+              </div>
+              <div class="flex flex-col gap-1.5">
+                <span class="text-sm text-ink-muted">查看操作历史并找回误删分支</span>
+                <div class="flex items-center justify-between gap-3 px-4 py-2.5 rounded-lg bg-paper-warm transition-colors duration-200">
+                  <code class="font-mono text-sm text-ink"><span class="text-accent">$</span> git reflog --date=iso</code>
+                  <button type="button" aria-label="复制命令" class="copy-btn text-ink-subtle hover:text-accent transition-transform active:scale-90" data-copy="git reflog --date=iso">
+                    <span class="material-symbols-outlined text-base" aria-hidden="true">content_copy</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </article>
+
+          <article data-topic="docker" class="cheat-card py-8 flex flex-col gap-4">
+            <div class="flex items-baseline justify-between">
+              <h2 class="font-serif text-xl font-semibold text-ink">Docker 清理与排障</h2>
+              <span class="font-mono text-xs text-ink-subtle">docker-cli</span>
+            </div>
+            <div class="flex flex-col gap-3">
+              <div class="flex flex-col gap-1.5">
+                <span class="text-sm text-ink-muted">清理悬空镜像、构建缓存与无用网络</span>
+                <div class="flex items-center justify-between gap-3 px-4 py-2.5 rounded-lg bg-paper-warm transition-colors duration-200">
+                  <code class="font-mono text-sm text-ink"><span class="text-accent">$</span> docker system prune -af --volumes</code>
+                  <button type="button" aria-label="复制命令" class="copy-btn text-ink-subtle hover:text-accent transition-transform active:scale-90" data-copy="docker system prune -af --volumes">
+                    <span class="material-symbols-outlined text-base" aria-hidden="true">content_copy</span>
+                  </button>
+                </div>
+              </div>
+              <div class="flex flex-col gap-1.5">
+                <span class="text-sm text-ink-muted">实时追踪最近 200 行容器日志</span>
+                <div class="flex items-center justify-between gap-3 px-4 py-2.5 rounded-lg bg-paper-warm transition-colors duration-200">
+                  <code class="font-mono text-sm text-ink"><span class="text-accent">$</span> docker logs -f --tail 200 app</code>
+                  <button type="button" aria-label="复制命令" class="copy-btn text-ink-subtle hover:text-accent transition-transform active:scale-90" data-copy="docker logs -f --tail 200 app">
+                    <span class="material-symbols-outlined text-base" aria-hidden="true">content_copy</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </article>
+
+          <article data-topic="linux" class="cheat-card py-8 flex flex-col gap-4">
+            <div class="flex items-baseline justify-between">
+              <h2 class="font-serif text-xl font-semibold text-ink">端口排查与 SSH 隧道</h2>
+              <span class="font-mono text-xs text-ink-subtle">bash / zsh</span>
+            </div>
+            <div class="flex flex-col gap-3">
+              <div class="flex flex-col gap-1.5">
+                <span class="text-sm text-ink-muted">查看指定端口占用进程 PID</span>
+                <div class="flex items-center justify-between gap-3 px-4 py-2.5 rounded-lg bg-paper-warm transition-colors duration-200">
+                  <code class="font-mono text-sm text-ink"><span class="text-accent">$</span> ss -tulnp | grep :3000</code>
+                  <button type="button" aria-label="复制命令" class="copy-btn text-ink-subtle hover:text-accent transition-transform active:scale-90" data-copy="ss -tulnp | grep :3000">
+                    <span class="material-symbols-outlined text-base" aria-hidden="true">content_copy</span>
+                  </button>
+                </div>
+              </div>
+              <div class="flex flex-col gap-1.5">
+                <span class="text-sm text-ink-muted">将远程数据库端口安全映射到本地</span>
+                <div class="flex items-center justify-between gap-3 px-4 py-2.5 rounded-lg bg-paper-warm transition-colors duration-200">
+                  <code class="font-mono text-sm text-ink"><span class="text-accent">$</span> ssh -N -L 5432:127.0.0.1:5432 prod</code>
+                  <button type="button" aria-label="复制命令" class="copy-btn text-ink-subtle hover:text-accent transition-transform active:scale-90" data-copy="ssh -N -L 5432:127.0.0.1:5432 prod">
+                    <span class="material-symbols-outlined text-base" aria-hidden="true">content_copy</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </article>
+
+          <article data-topic="linux" class="cheat-card pt-8 flex flex-col gap-4">
+            <div class="flex items-baseline justify-between">
+              <h2 class="font-serif text-xl font-semibold text-ink">Nginx 常用检查与重载</h2>
+              <span class="font-mono text-xs text-ink-subtle">/etc/nginx</span>
+            </div>
+            <div class="flex flex-col gap-1.5">
+              <span class="text-sm text-ink-muted">测试配置文件语法并平滑重载</span>
+              <div class="flex items-center justify-between gap-3 px-4 py-2.5 rounded-lg bg-paper-warm transition-colors duration-200">
+                <code class="font-mono text-sm text-ink"><span class="text-accent">$</span> nginx -t &amp;&amp; systemctl reload nginx</code>
+                <button type="button" aria-label="复制命令" class="copy-btn text-ink-subtle hover:text-accent transition-transform active:scale-90" data-copy="nginx -t &amp;&amp; systemctl reload nginx">
+                  <span class="material-symbols-outlined text-base" aria-hidden="true">content_copy</span>
+                </button>
+              </div>
+            </div>
+          </article>
+        </div>
+      </section>
+    </main>
+
+    <footer class="border-t border-rule mt-12 transition-colors duration-200">
+      <div class="max-w-5xl mx-auto px-6 py-6 flex flex-wrap items-center justify-between gap-4 text-xs text-ink-subtle">
+        <p class="font-mono">© 2026 Gin. · 用代码记录思考与实践</p>
+        <div class="flex items-center gap-6">
+          <a href="https://github.com" target="_blank" rel="noreferrer" class="hover:text-ink transition-colors">GitHub</a>
+          <a href="mailto:xygin0708@163.com" class="font-mono hover:text-ink transition-colors">xygin0708@163.com</a>
+        </div>
+      </div>
+    </footer>
+  </div>
+
+  <script>
+    const themeToggle = document.getElementById('theme-toggle');
+    const themeIcon = document.getElementById('theme-icon');
+    function syncThemeIcon() {
+      themeIcon.textContent = document.documentElement.classList.contains('dark') ? 'light_mode' : 'dark_mode';
+    }
+    syncThemeIcon();
+    themeToggle.addEventListener('click', () => {
+      const isDark = document.documentElement.classList.toggle('dark');
+      localStorage.setItem('theme-mode', isDark ? 'dark' : 'light');
+      syncThemeIcon();
+    });
+
+    const tabs = document.querySelectorAll('[role="tab"]');
+    const cards = document.querySelectorAll('.cheat-card');
+    const searchInput = document.getElementById('cheat-search');
+    let activeTopic = 'all';
+
+    function applyFilter() {
+      const q = (searchInput.value || '').trim().toLowerCase();
+      cards.forEach((card) => {
+        const topicOk = activeTopic === 'all' || card.dataset.topic === activeTopic;
+        const queryOk = !q || card.textContent.toLowerCase().includes(q);
+        const show = topicOk && queryOk;
+        card.hidden = !show;
+        if (show) {
+          card.classList.remove('motion-settle');
+          void card.offsetWidth;
+          card.classList.add('motion-settle');
+        }
+      });
+    }
+
+    tabs.forEach((tab) => {
+      tab.addEventListener('click', () => {
+        activeTopic = tab.dataset.topic;
+        tabs.forEach((t) => {
+          const on = t === tab;
+          t.setAttribute('aria-selected', String(on));
+          t.className = on
+            ? 'flex items-center justify-between px-3 py-2 rounded-lg bg-accent-soft text-accent font-medium text-left transition-all duration-150'
+            : 'flex items-center justify-between px-3 py-2 rounded-lg text-ink-muted hover:bg-paper-warm hover:text-ink text-left transition-all duration-150';
+        });
+        applyFilter();
+      });
+    });
+
+    searchInput.addEventListener('input', applyFilter);
+
+    document.querySelectorAll('.copy-btn').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        try { await navigator.clipboard.writeText(btn.dataset.copy || ''); } catch (_) {}
+        const icon = btn.querySelector('.material-symbols-outlined');
+        icon.textContent = 'check';
+        btn.classList.add('text-accent');
+        setTimeout(() => {
+          icon.textContent = 'content_copy';
+          btn.classList.remove('text-accent');
+        }, 1200);
+      });
+    });
+  </script>
+
+
+</body></html>

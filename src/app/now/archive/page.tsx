@@ -4,8 +4,8 @@ import { NowSnapshotSections } from "@/components/now-snapshot-sections";
 import { getNowSnapshots } from "@/lib/now";
 
 export const metadata: Metadata = {
-  title: "近况归档 | Gin",
-  description: "按时间回看 Gin 的近况快照，以及每个阶段的学习、项目和思考。",
+  title: "近况归档",
+  description: "按时间回看每个阶段的学习、项目和思考。",
 };
 
 export default function NowArchivePage() {
@@ -23,7 +23,7 @@ export default function NowArchivePage() {
         <div aria-hidden className="absolute bottom-6 left-[15px] top-6 w-px bg-[var(--outline)]" />
         <ol className="space-y-8">
           {snapshots.map((snapshot, index) => (
-            <li className="relative pl-12" key={snapshot.date}>
+            <li className="relative scroll-mt-24 pl-12" id={`snapshot-${snapshot.date}`} key={snapshot.date}>
               <span aria-hidden className={`absolute left-0 top-5 z-10 flex size-8 items-center justify-center rounded-full border border-[var(--outline)] bg-[var(--surface)] text-[var(--primary)] ${index === 0 ? "ring-4 ring-[var(--primary-soft)]" : ""}`}>
                 <span className="size-2 rounded-full bg-current" />
               </span>

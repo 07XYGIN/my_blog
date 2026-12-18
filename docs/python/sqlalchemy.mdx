@@ -6,7 +6,7 @@ tags: 'SQLAlchemy,ORM,PostgreSQL'
 date: '2026-08-06'
 readTime: '13 分钟'
 author: 'Gin'
-IS_SHOW: FALSE
+IS_SHOW: TRUE
 ---
 
 ## 安装
@@ -301,7 +301,7 @@ async def get_user_info(
     })
 ```
 
-该接口是接入 FastAPI 工程的片段，`app.core` 模块来自 [FastAPI 示例](/blog/fastapi#集中异常处理)；把本篇的 `db`、`models` 包放在项目根目录，并由入口注册 `router`。它不是独立运行的脚本。
+这个接口需要接入 [FastAPI 工程](/blog/fastapi)。请自行提供 `app.core` 中的异常和响应类型，把本篇的 `db`、`models` 包放在项目根目录，并在入口注册 `router`。
 
 初始化数据库时需 `import models.user` 和 `import models.girlfriend_config` 注册元数据，再在 `async with engine.begin() as conn` 中执行 `await conn.run_sync(Base.metadata.create_all)`。这只创建缺失的表，不替代结构迁移；生产环境使用 Alembic。程序结束时执行 `await engine.dispose()` 释放连接池。
 

@@ -1,55 +1,48 @@
-import type { Metadata } from "next";
 import { MDXRemote } from "next-mdx-remote/rsc";
-import { getMdxComponents } from "@/components/mdx/mdx-blocks";
-import { SnippetExplorer } from "@/components/snippet-explorer";
+import { CodePreview, SnippetExplorer } from "@/components/snippet-explorer";
 import { stripMdxForSearch } from "@/lib/mdx-content";
-import { mdxOptions } from "@/lib/mdx-options";
 import { remarkSnippetPreview } from "@/lib/remark-snippet-preview";
+import { mdxOptions } from "@/lib/mdx-options";
+import { getSnippetCategory } from "@/lib/snippet-groups";
 import { getCodeSnippets } from "@/lib/snippets";
 
-export const metadata: Metadata = {
-  title: "速查 | Gin",
+export const metadata = {
+  title: "速查",
   description: "按任务整理的代码、命令和配置，以及完整示例与使用说明。",
 };
 
 export default async function SnippetsPage() {
-  const snippets = await getCodeSnippets();
-  const items = await Promise.all(
-    snippets.map(async (snippet) => ({
-      slug: snippet.slug,
-      title: snippet.title,
-      description: snippet.description,
-      category: snippet.category,
-      language: snippet.language,
-      tags: snippet.tags,
-      date: snippet.date,
-      originTitle: snippet.originTitle,
-      originHref: snippet.originHref,
-      searchText: stripMdxForSearch(snippet.source),
-      preview: await MDXRemote({
-        source: snippet.source,
-        options: {
+  const snippets = (await getCodeSnippets()).map((snippet) => {
+    const { slug, title, description, language, tags, source } = snippet;
+    const category = getSnippetCategory(snippet);
+    const searchText = [title, description, category, language, ...tags, stripMdxForSearch(source)].join(" ");
+    const preview = (
+      <MDXRemote
+        source={source}
+        options={{
           mdxOptions: {
             ...mdxOptions,
-            remarkPlugins: [
-              remarkSnippetPreview,
-              ...(mdxOptions.remarkPlugins ?? []),
-            ],
+            remarkPlugins: [remarkSnippetPreview, ...(mdxOptions.remarkPlugins ?? [])],
           },
-        },
-        components: getMdxComponents(new Map()),
-      }),
-    })),
-  );
+        }}
+        components={{
+          pre: ({ children }) => <>{children}</>,
+          code: ({ children, ...props }) => (
+            <CodePreview
+              language={typeof props["data-language"] === "string" ? props["data-language"] : undefined}
+            >
+              {children}
+            </CodePreview>
+          ),
+        }}
+      />
+    );
+    return { slug, title, description, language, tags, category, searchText, preview };
+  });
 
   return (
-    <main className="container editorial-page" id="main-content">
-      <header className="page-heading">
-        {/* <p className="section-kicker">Reference / 随用随查</p> */}
-        {/* <h1>速查</h1>
-        <p>常用命令、代码和配置，按要解决的任务整理。</p> */}
-      </header>
-      {/* <SnippetExplorer snippets={items} /> */}
+    <main className="paper-page" id="main-content">
+      <SnippetExplorer snippets={snippets} />
     </main>
   );
 }

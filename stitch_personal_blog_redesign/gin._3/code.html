@@ -1,0 +1,406 @@
+<!DOCTYPE html><html lang="zh-CN"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>笔记 — Gin.</title>
+  <script>
+    (function () {
+      var saved = localStorage.getItem('theme-mode');
+      var dark = saved ? saved === 'dark' : window.matchMedia('(prefers-color-scheme: dark)').matches;
+      if (dark) document.documentElement.classList.add('dark');
+    })();
+  </script>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script>tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        paper: 'rgb(var(--c-paper) / <alpha-value>)',
+        'paper-warm': 'rgb(var(--c-paper-warm) / <alpha-value>)',
+        ink: 'rgb(var(--c-ink) / <alpha-value>)',
+        'ink-muted': 'rgb(var(--c-ink-muted) / <alpha-value>)',
+        'ink-subtle': 'rgb(var(--c-ink-subtle) / <alpha-value>)',
+        rule: 'rgb(var(--c-rule) / <alpha-value>)',
+        accent: 'rgb(var(--c-accent) / <alpha-value>)',
+        'accent-soft': 'rgb(var(--c-accent-soft) / <alpha-value>)',
+      },
+      fontFamily: {
+        serif: ['"Noto Serif SC"', 'Georgia', 'serif'],
+        sans: ['"Inter"', '"Noto Sans SC"', 'sans-serif'],
+        mono: ['"JetBrains Mono"', 'monospace'],
+      },
+    },
+  },
+};
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;family=Noto+Serif+SC:wght@600;700&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>
+    :root {
+      --c-paper: 250 249 246;
+      --c-paper-warm: 242 239 233;
+      --c-ink: 24 24 27;
+      --c-ink-muted: 82 82 91;
+      --c-ink-subtle: 113 113 122;
+      --c-rule: 228 226 220;
+      --c-accent: 15 118 110;
+      --c-accent-soft: 230 244 241;
+    }
+    html.dark {
+      --c-paper: 20 19 17;
+      --c-paper-warm: 30 29 26;
+      --c-ink: 237 234 228;
+      --c-ink-muted: 168 162 158;
+      --c-ink-subtle: 120 113 108;
+      --c-rule: 42 40 36;
+      --c-accent: 45 212 191;
+      --c-accent-soft: 19 42 39;
+    }
+    .material-symbols-outlined {
+      display: inline-block; width: 1em; height: 1em; line-height: 1 !important;
+      box-sizing: content-box; overflow: hidden; white-space: nowrap; vertical-align: middle;
+    }
+    [hidden] { display: none !important; }
+    @keyframes settleIn {
+      from { opacity: 0; transform: translateY(6px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+    .motion-settle { animation: settleIn 200ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+    .tab-indicator { transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1), width 220ms cubic-bezier(0.22, 1, 0.36, 1); }
+    @keyframes modalIn {
+      from { opacity: 0; transform: scale(0.97) translateY(-4px); }
+      to { opacity: 1; transform: scale(1) translateY(0); }
+    }
+    .modal-panel { animation: modalIn 180ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+  </style>
+</head>
+<body class="bg-paper text-ink font-sans antialiased transition-colors duration-200 selection:bg-accent-soft selection:text-accent">
+  <div class="min-h-[1024px] flex flex-col" data-stitch-vh="min-h-[1024px]===min-h-screen">
+    <!-- 刊物式顶部导航 -->
+    <header class="sticky top-0 z-20 bg-paper/95 backdrop-blur border-b border-rule transition-colors duration-200">
+      <div class="max-w-5xl mx-auto px-6 h-16 flex items-center justify-between gap-6">
+        <div class="flex items-center gap-10">
+          <a href="#" class="font-serif text-xl font-bold tracking-tight text-ink">
+            Gin<span class="text-accent">.</span>
+          </a>
+          <nav aria-label="主导航" class="flex items-center gap-6 text-sm">
+            <a href="#" aria-current="page" class="font-semibold text-accent">笔记</a>
+            <a href="../projects/Projects.html" class="font-medium text-ink-muted hover:text-ink transition-colors">项目</a>
+            <a href="../cheatsheets/Cheatsheets.html" class="font-medium text-ink-muted hover:text-ink transition-colors">速查</a>
+            <a href="../about/About.html" class="font-medium text-ink-muted hover:text-ink transition-colors">关于</a>
+          </nav>
+        </div>
+
+        <div class="flex items-center gap-2.5">
+          <button type="button" id="open-search" aria-label="搜索" class="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-paper-warm text-ink-muted hover:text-ink text-xs font-medium transition-all active:scale-95">
+            <span class="material-symbols-outlined text-sm" aria-hidden="true">search</span>
+            <span>搜索</span>
+          </button>
+          <button type="button" id="theme-toggle" aria-label="切换亮暗色模式" class="w-8 h-8 rounded-full bg-paper-warm text-ink-muted hover:text-ink inline-flex items-center justify-center transition-all active:scale-90">
+            <span id="theme-icon" class="material-symbols-outlined text-base" aria-hidden="true">dark_mode</span>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <!-- 主内容 -->
+    <main class="flex-1 w-full max-w-5xl mx-auto px-6 py-12">
+      <!-- 刊头精选导读 -->
+      <section class="pb-12 border-b border-rule grid grid-cols-1 md:grid-cols-12 gap-8 items-start">
+        <div class="md:col-span-4 flex flex-col gap-2">
+          <span class="font-mono text-xs uppercase tracking-widest text-accent">Featured · 精选长文</span>
+          <time class="font-mono text-xs text-ink-subtle tabular-nums">2026.12.08 · 8 min read</time>
+        </div>
+        <article class="md:col-span-8 flex flex-col gap-4">
+          <h1 class="font-serif text-3xl font-bold leading-snug text-ink">
+            <a href="../article/Article.html" class="hover:text-accent transition-colors">
+              Next.js App Router 缓存机制与生产环境踩坑复盘
+            </a>
+          </h1>
+          <p class="text-base text-ink-muted leading-relaxed">
+            在把博客与内部后台迁到 App Router 之后，最让人困惑的往往不是某一个 API 的用法，而是 Request Memoization、Data Cache 与 Full Route Cache 三层缓存交织在一起时的失效时机。本文结合线上真实出现过的陈旧数据问题，梳理动态路由、按需 revalidateTag 与静态回退的稳妥写法。
+          </p>
+          <div>
+            <a href="../article/Article.html" class="inline-flex items-center gap-1.5 text-sm font-medium text-accent hover:underline group">
+              <span>阅读全文</span>
+              <span class="material-symbols-outlined text-base transition-transform duration-200 group-hover:translate-x-1" aria-hidden="true">arrow_forward</span>
+            </a>
+          </div>
+        </article>
+      </section>
+
+      <!-- 双栏主体：左侧文章阅读流 + 右侧轻量索引 -->
+      <section class="pt-10 grid grid-cols-1 lg:grid-cols-12 gap-12 items-start">
+        <!-- 左侧文章流 -->
+        <div class="lg:col-span-8 flex flex-col gap-8">
+          <div class="relative flex flex-wrap items-center justify-between gap-4 border-b border-rule pb-3">
+            <div role="tablist" aria-label="文章分类" id="notes-tablist" class="relative flex flex-wrap items-center gap-6 text-sm">
+              <button role="tab" data-category="all" aria-selected="true" class="font-semibold text-accent pb-3 -mb-3">全部</button>
+              <button role="tab" data-category="frontend" aria-selected="false" class="font-medium text-ink-muted hover:text-ink pb-3 -mb-3 transition-colors">前端与工程</button>
+              <button role="tab" data-category="backend" aria-selected="false" class="font-medium text-ink-muted hover:text-ink pb-3 -mb-3 transition-colors">后端与架构</button>
+              <button role="tab" data-category="devops" aria-selected="false" class="font-medium text-ink-muted hover:text-ink pb-3 -mb-3 transition-colors">部署与效率</button>
+              <span id="tab-indicator" aria-hidden="true" class="tab-indicator absolute bottom-0 left-0 h-0.5 bg-accent rounded-full"></span>
+            </div>
+            <span id="notes-count" class="font-mono text-xs text-ink-subtle tabular-nums">6 篇</span>
+          </div>
+
+          <div id="notes-list" class="divide-y divide-rule">
+            <article data-category="devops" class="note-item py-7 first:pt-2 flex flex-col gap-2.5 group">
+              <div class="flex items-center gap-3 font-mono text-xs text-ink-subtle tabular-nums">
+                <time>2026.11.24</time>
+                <span>·</span>
+                <span>6 min read</span>
+                <span>·</span>
+                <span class="text-accent font-sans font-medium">部署与效率</span>
+              </div>
+              <h2 class="font-serif text-xl font-semibold text-ink group-hover:text-accent transition-colors">
+                <a href="../article/Article.html">Docker 多阶段构建实践：将 Node.js 镜像体积压缩 78%</a>
+              </h2>
+              <p class="text-sm text-ink-muted leading-relaxed">
+                以 Next.js 应用为例，结合 standalone 输出模式、BuildKit 的 pnpm 缓存挂载与非 root 用户运行，将生产镜像从 1.1GB 压到 235MB，并显著缩短 CI 构建时间。
+              </p>
+            </article>
+
+            <article data-category="backend" class="note-item py-7 flex flex-col gap-2.5 group">
+              <div class="flex items-center gap-3 font-mono text-xs text-ink-subtle tabular-nums">
+                <time>2026.11.09</time>
+                <span>·</span>
+                <span>10 min read</span>
+                <span>·</span>
+                <span class="text-accent font-sans font-medium">后端与架构</span>
+              </div>
+              <h2 class="font-serif text-xl font-semibold text-ink group-hover:text-accent transition-colors">
+                <a href="../article/Article.html">PostgreSQL 复合索引与 EXPLAIN ANALYZE 调优笔记</a>
+              </h2>
+              <p class="text-sm text-ink-muted leading-relaxed">
+                通过一次千万级订单流水表的慢查询排查，记录如何依据查询条件与排序字段设计复合索引、识别回表成本，把 P99 响应时间从 1.4s 稳定降到 18ms。
+              </p>
+            </article>
+
+            <article data-category="frontend" class="note-item py-7 flex flex-col gap-2.5 group">
+              <div class="flex items-center gap-3 font-mono text-xs text-ink-subtle tabular-nums">
+                <time>2026.10.27</time>
+                <span>·</span>
+                <span>7 min read</span>
+                <span>·</span>
+                <span class="text-accent font-sans font-medium">前端与工程</span>
+              </div>
+              <h2 class="font-serif text-xl font-semibold text-ink group-hover:text-accent transition-colors">
+                <a href="../article/Article.html">TypeScript 类型安全表单与 API 契约共享方案</a>
+              </h2>
+              <p class="text-sm text-ink-muted leading-relaxed">
+                前后端分离项目里最容易失同步的不是接口地址，而是字段校验规则。用 Zod Schema 作为唯一真相源，同时推导前端表单提示与服务端入参校验。
+              </p>
+            </article>
+
+            <article data-category="backend" class="note-item py-7 flex flex-col gap-2.5 group">
+              <div class="flex items-center gap-3 font-mono text-xs text-ink-subtle tabular-nums">
+                <time>2026.10.12</time>
+                <span>·</span>
+                <span>9 min read</span>
+                <span>·</span>
+                <span class="text-accent font-sans font-medium">后端与架构</span>
+              </div>
+              <h2 class="font-serif text-xl font-semibold text-ink group-hover:text-accent transition-colors">
+                <a href="../article/Article.html">用 Go 编写零依赖命令行工具：从架构设计到交叉编译</a>
+              </h2>
+              <p class="text-sm text-ink-muted leading-relaxed">
+                仅依赖标准库 flag、context 与 os/signal 组织轻量子命令结构，配合 GitHub Actions 矩阵构建一键发布 macOS、Linux 与 Windows 产物。
+              </p>
+            </article>
+
+            <article data-category="devops" class="note-item py-7 flex flex-col gap-2.5 group">
+              <div class="flex items-center gap-3 font-mono text-xs text-ink-subtle tabular-nums">
+                <time>2026.09.29</time>
+                <span>·</span>
+                <span>5 min read</span>
+                <span>·</span>
+                <span class="text-accent font-sans font-medium">部署与效率</span>
+              </div>
+              <h2 class="font-serif text-xl font-semibold text-ink group-hover:text-accent transition-colors">
+                <a href="../article/Article.html">个人云主机初始化与基础安全加固清单</a>
+              </h2>
+              <p class="text-sm text-ink-muted leading-relaxed">
+                一台新购云主机从零上线的标准检查单：禁用密码登录、配置 SSH 密钥、收口 UFW 防火墙端口，以及开启 Fail2ban 与无人值守安全更新。
+              </p>
+            </article>
+
+            <article data-category="frontend" class="note-item py-7 flex flex-col gap-2.5 group">
+              <div class="flex items-center gap-3 font-mono text-xs text-ink-subtle tabular-nums">
+                <time>2026.09.14</time>
+                <span>·</span>
+                <span>6 min read</span>
+                <span>·</span>
+                <span class="text-accent font-sans font-medium">前端与工程</span>
+              </div>
+              <h2 class="font-serif text-xl font-semibold text-ink group-hover:text-accent transition-colors">
+                <a href="../article/Article.html">以可读性为先的博客排版细节：行宽、行高与代码对比度</a>
+              </h2>
+              <p class="text-sm text-ink-muted leading-relaxed">
+                为什么很多技术博客看起来像后台报表？问题往往出在 65ch 阅读行宽、衬线标题与正文留白没有拉开节奏，以及代码块底色过于刺眼。
+              </p>
+            </article>
+          </div>
+        </div>
+
+        <!-- 右侧极简侧栏 -->
+        <aside class="lg:col-span-4 flex flex-col gap-10 lg:pl-6 lg:border-l border-rule">
+          <div class="flex flex-col gap-3">
+            <h3 class="font-mono text-xs uppercase tracking-widest text-ink-subtle">近期合集</h3>
+            <ul class="flex flex-col gap-2.5 text-sm">
+              <li>
+                <a href="../article/Article.html" class="flex items-center justify-between text-ink-muted hover:text-accent transition-colors">
+                  <span>Next.js 生产实践系列</span>
+                  <span class="font-mono text-xs text-ink-subtle">4 篇</span>
+                </a>
+              </li>
+              <li>
+                <a href="../article/Article.html" class="flex items-center justify-between text-ink-muted hover:text-accent transition-colors">
+                  <span>PostgreSQL 性能诊断</span>
+                  <span class="font-mono text-xs text-ink-subtle">3 篇</span>
+                </a>
+              </li>
+              <li>
+                <a href="../article/Article.html" class="flex items-center justify-between text-ink-muted hover:text-accent transition-colors">
+                  <span>个人服务器运维备忘</span>
+                  <span class="font-mono text-xs text-ink-subtle">5 篇</span>
+                </a>
+              </li>
+            </ul>
+          </div>
+
+          <div class="flex flex-col gap-3">
+            <h3 class="font-mono text-xs uppercase tracking-widest text-ink-subtle">常用主题</h3>
+            <div class="flex flex-wrap gap-2">
+              <a href="../cheatsheets/Cheatsheets.html" class="px-2.5 py-1 rounded-md bg-paper-warm text-xs text-ink-muted hover:text-accent transition-colors">TypeScript</a>
+              <a href="../cheatsheets/Cheatsheets.html" class="px-2.5 py-1 rounded-md bg-paper-warm text-xs text-ink-muted hover:text-accent transition-colors">Next.js</a>
+              <a href="../cheatsheets/Cheatsheets.html" class="px-2.5 py-1 rounded-md bg-paper-warm text-xs text-ink-muted hover:text-accent transition-colors">Go</a>
+              <a href="../cheatsheets/Cheatsheets.html" class="px-2.5 py-1 rounded-md bg-paper-warm text-xs text-ink-muted hover:text-accent transition-colors">PostgreSQL</a>
+              <a href="../cheatsheets/Cheatsheets.html" class="px-2.5 py-1 rounded-md bg-paper-warm text-xs text-ink-muted hover:text-accent transition-colors">Docker</a>
+              <a href="../cheatsheets/Cheatsheets.html" class="px-2.5 py-1 rounded-md bg-paper-warm text-xs text-ink-muted hover:text-accent transition-colors">Linux</a>
+            </div>
+          </div>
+
+          <div class="p-5 rounded-xl bg-paper-warm flex flex-col gap-2.5 transition-colors duration-200">
+            <h3 class="font-serif text-base font-semibold text-ink">更新与归档</h3>
+            <p class="text-xs text-ink-muted leading-relaxed">
+              所有文章与速查片段均同步在 GitHub 仓库，欢迎通过邮件交流工程问题。
+            </p>
+            <div class="flex items-center gap-4 pt-1 text-xs font-medium">
+              <a href="https://github.com" target="_blank" rel="noreferrer" class="text-accent hover:underline">GitHub ↗</a>
+              <a href="mailto:xygin0708@163.com" class="font-mono text-ink-muted hover:text-ink">xygin0708@163.com</a>
+            </div>
+          </div>
+        </aside>
+      </section>
+    </main>
+
+    <!-- 极简页脚 -->
+    <footer class="border-t border-rule mt-12 transition-colors duration-200">
+      <div class="max-w-5xl mx-auto px-6 py-6 flex flex-wrap items-center justify-between gap-4 text-xs text-ink-subtle">
+        <p class="font-mono">© 2026 Gin. · 用代码记录思考与实践</p>
+        <div class="flex items-center gap-6">
+          <a href="https://github.com" target="_blank" rel="noreferrer" class="hover:text-ink transition-colors">GitHub</a>
+          <a href="mailto:xygin0708@163.com" class="font-mono hover:text-ink transition-colors">xygin0708@163.com</a>
+        </div>
+      </div>
+    </footer>
+  </div>
+
+  <!-- 搜索面板 -->
+  <div id="search-modal" class="fixed inset-0 z-50 bg-ink/40 backdrop-blur-xs flex items-start justify-center pt-24 px-4" hidden>
+    <div class="modal-panel w-full max-w-lg rounded-xl bg-paper border border-rule shadow-xl overflow-hidden">
+      <div class="flex items-center gap-3 px-4 py-3 border-b border-rule">
+        <span class="material-symbols-outlined text-ink-subtle text-lg" aria-hidden="true">search</span>
+        <input id="modal-search-input" type="search" placeholder="搜索文章、项目或速查命令…" class="w-full bg-transparent border-0 focus:ring-0 text-sm text-ink placeholder:text-ink-subtle p-0">
+        <button type="button" id="close-search" class="font-mono text-[11px] px-1.5 py-0.5 rounded bg-paper-warm text-ink-subtle hover:text-ink">ESC</button>
+      </div>
+      <div class="p-2 max-h-72 overflow-y-auto divide-y divide-rule/60 text-sm">
+        <a href="../article/Article.html" class="block px-3 py-2.5 rounded-lg hover:bg-paper-warm transition-colors">
+          <div class="font-medium text-ink">Next.js App Router 缓存机制与生产环境踩坑复盘</div>
+          <div class="font-mono text-xs text-ink-subtle mt-0.5">笔记 · 2026.12.08</div>
+        </a>
+        <a href="../projects/Projects.html" class="block px-3 py-2.5 rounded-lg hover:bg-paper-warm transition-colors">
+          <div class="font-medium text-ink">PulseBoard — 轻量级自托管服务器状态看板</div>
+          <div class="font-mono text-xs text-ink-subtle mt-0.5">项目 · React · Rust</div>
+        </a>
+        <a href="../cheatsheets/Cheatsheets.html" class="block px-3 py-2.5 rounded-lg hover:bg-paper-warm transition-colors">
+          <div class="font-medium text-ink">Git 变基与救砖 / Docker 清理速查</div>
+          <div class="font-mono text-xs text-ink-subtle mt-0.5">速查 · 常用命令</div>
+        </a>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // 主题切换
+    const themeToggle = document.getElementById('theme-toggle');
+    const themeIcon = document.getElementById('theme-icon');
+    function syncThemeIcon() {
+      themeIcon.textContent = document.documentElement.classList.contains('dark') ? 'light_mode' : 'dark_mode';
+    }
+    syncThemeIcon();
+    themeToggle.addEventListener('click', () => {
+      const isDark = document.documentElement.classList.toggle('dark');
+      localStorage.setItem('theme-mode', isDark ? 'dark' : 'light');
+      syncThemeIcon();
+    });
+
+    // 分类标签滑动指示器 + 列表动效
+    const tabs = document.querySelectorAll('#notes-tablist [role="tab"]');
+    const indicator = document.getElementById('tab-indicator');
+    const items = document.querySelectorAll('.note-item');
+    const countEl = document.getElementById('notes-count');
+
+    function moveIndicator(tab) {
+      if (!indicator || !tab) return;
+      indicator.style.width = tab.offsetWidth + 'px';
+      indicator.style.transform = `translateX(${tab.offsetLeft}px)`;
+    }
+    requestAnimationFrame(() => moveIndicator(document.querySelector('#notes-tablist [aria-selected="true"]')));
+    window.addEventListener('resize', () => moveIndicator(document.querySelector('#notes-tablist [aria-selected="true"]')));
+
+    tabs.forEach((tab) => {
+      tab.addEventListener('click', () => {
+        const cat = tab.dataset.category;
+        tabs.forEach((t) => {
+          const active = t === tab;
+          t.setAttribute('aria-selected', String(active));
+          t.className = active
+            ? 'font-semibold text-accent pb-3 -mb-3'
+            : 'font-medium text-ink-muted hover:text-ink pb-3 -mb-3 transition-colors';
+        });
+        moveIndicator(tab);
+        let visible = 0;
+        items.forEach((item) => {
+          const show = cat === 'all' || item.dataset.category === cat;
+          item.hidden = !show;
+          if (show) {
+            item.classList.remove('motion-settle');
+            void item.offsetWidth;
+            item.classList.add('motion-settle');
+            visible++;
+          }
+        });
+        countEl.textContent = `${visible} 篇`;
+      });
+    });
+
+    // 搜索浮层
+    const modal = document.getElementById('search-modal');
+    const openSearch = document.getElementById('open-search');
+    const closeSearch = document.getElementById('close-search');
+    const modalInput = document.getElementById('modal-search-input');
+    function showModal() { modal.hidden = false; modalInput.focus(); }
+    function hideModal() { modal.hidden = true; }
+    openSearch.addEventListener('click', showModal);
+    closeSearch.addEventListener('click', hideModal);
+    modal.addEventListener('click', (e) => { if (e.target === modal) hideModal(); });
+    window.addEventListener('keydown', (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); showModal(); }
+      if (e.key === 'Escape' && !modal.hidden) hideModal();
+    });
+  </script>
+
+
+</body></html>

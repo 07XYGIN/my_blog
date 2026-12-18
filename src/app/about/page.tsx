@@ -57,10 +57,7 @@ export default async function AboutPage() {
           </dl>
         </section>
       )}
-      <section>
-        <h2>更多记录</h2>
-        <p><Link href="/about/resume">职业履历</Link> · <Link href="/timeline">构建轨迹</Link> · <Link href="/now/archive">近况归档</Link></p>
-      </section>
+
     </main>
   );
 }

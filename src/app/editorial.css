@@ -38,19 +38,8 @@
 .theme-toggle:active {
   transform: scale(0.94);
 }
-html.theme-fading,
-html.theme-fading *:not(.theme-toggle svg) {
-  transition:
-    color 200ms var(--ease),
-    background-color 200ms var(--ease),
-    border-color 200ms var(--ease);
-}
 @media (prefers-reduced-motion: reduce) {
-  .theme-toggle svg,
-  html.theme-fading,
-  html.theme-fading * {
-    transition: none;
-  }
+  .theme-toggle svg { transition: none; }
   .theme-toggle:active {
     transform: none;
   }

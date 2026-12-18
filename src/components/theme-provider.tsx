@@ -49,18 +49,9 @@ function getServerSnapshot(): Theme {
   return "light";
 }
 
-let transitionTimer: ReturnType<typeof setTimeout> | undefined;
-
 function toggleTheme() {
   const root = document.documentElement;
   const next = getSnapshot() === "dark" ? "light" : "dark";
-  clearTimeout(transitionTimer);
-  if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
-    root.classList.add("theme-fading");
-    transitionTimer = setTimeout(() => root.classList.remove("theme-fading"), 220);
-  } else {
-    root.classList.remove("theme-fading");
-  }
   root.classList.toggle("dark", next === "dark");
   try {
     window.localStorage.setItem("gin-theme", next);

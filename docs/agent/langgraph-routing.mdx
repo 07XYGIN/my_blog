@@ -1,0 +1,382 @@
+---
+title: 'LangGraph 条件边、循环与子图'
+description: '用条件边和 Command 选择执行路径，限制循环次数，组合工具节点与子图。'
+category: 'Agent'
+tags: 'LangGraph,条件边,Command,ToolNode,子图'
+date: '2026-08-10'
+readTime: '10 分钟'
+author: 'Gin'
+type: '知识笔记'
+IS_SHOW: TRUE
+---
+
+[StateGraph](/blog/langgraph) 的普通边指定固定路径。条件边根据当前状态返回一个或多个目标节点。
+
+## 条件边
+
+分数达到 60 时进入 `pass_node`，其余情况进入 `fail_node`。
+
+```mermaid title="条件边"
+graph TD
+  S[START] --> G[grade]
+  G -.及格.-> P[pass_node]
+  G -.不及格.-> F[fail_node]
+  P --> E[END]
+  F --> E
+```
+
+```py title="conditional_edges.py" showLineNumbers
+from langgraph.graph import StateGraph, START, END
+
+from typing import TypedDict, Literal
+
+
+class State(TypedDict):
+    score: int
+    result: str
+
+
+def grade(state: State) -> dict:
+    return {}
+
+
+def route(state: State) -> Literal["pass_node", "fail_node"]:
+    return "pass_node" if state["score"] >= 60 else "fail_node"
+
+
+def pass_node(state: State) -> dict:
+    return {"result": "通过"}
+
+
+def fail_node(state: State) -> dict:
+    return {"result": "未通过"}
+
+
+builder = StateGraph(State)
+builder.add_node("grade", grade)
+builder.add_node("pass_node", pass_node)
+builder.add_node("fail_node", fail_node)
+
+builder.add_edge(START, "grade")
+builder.add_conditional_edges("grade", route)  # 从 grade 出发，由 route 决定去向
+builder.add_edge("pass_node", END)
+builder.add_edge("fail_node", END)
+
+graph = builder.compile()
+print(graph.invoke({"score": 80, "result": ""}))  # {'score': 80, 'result': '通过'}
+print(graph.invoke({"score": 30, "result": ""}))  # {'score': 30, 'result': '未通过'}
+```
+
+返回类型 `Literal` 可标明路由的候选节点。也可用 `path_map` 将业务返回值映射为节点名。下例复用上面的 `State`、`grade` 和 `pass_node`，另建一张图。未通过时直接结束，`result` 保持初始值。
+
+```py title="path_map.py" showLineNumbers
+def route(state: State) -> bool:
+    return state["score"] >= 60
+
+
+alternate = StateGraph(State)
+alternate.add_node("grade", grade)
+alternate.add_node("pass_node", pass_node)
+alternate.add_edge(START, "grade")
+alternate.add_conditional_edges("grade", route, {True: "pass_node", False: END})
+alternate.add_edge("pass_node", END)
+
+alternative_graph = alternate.compile()
+print(alternative_graph.invoke({"score": 30, "result": ""}))  # {'score': 30, 'result': ''}
+```
+
+## 循环与步数限制
+
+将条件边指回已执行的节点即可形成循环。`tries` 达到 3 时返回 `END`。
+
+```py title="loop.py"
+from typing import TypedDict
+from langgraph.graph import StateGraph, START, END
+
+class State(TypedDict):
+    tries: int
+
+
+def work(state: State) -> dict:
+    return {"tries": state["tries"] + 1}
+
+
+def again(state: State):
+    return "work" if state["tries"] < 3 else END
+
+
+builder = StateGraph(State)
+builder.add_node("work", work)
+builder.add_edge(START, "work")
+builder.add_conditional_edges("work", again)
+
+print(builder.compile().invoke({"tries": 0}))  # {'tries': 3}
+```
+
+`recursion_limit` 限制一次调用的超步数。下面沿用 `State` 和 `work`，将路由改为始终返回 `work`，用于验证超限后的异常。
+
+```py title="recursion_limit.py"
+from langgraph.errors import GraphRecursionError
+
+
+def always(state: State):
+    return "work"  # 永远回到 work
+
+
+builder = StateGraph(State)
+builder.add_node("work", work)
+builder.add_edge(START, "work")
+builder.add_conditional_edges("work", always)
+graph = builder.compile()
+
+try:
+    graph.invoke({"tries": 0}, config={"recursion_limit": 5})
+except GraphRecursionError as e:
+    print("超过步数上限")
+```
+
+## Command 同时更新状态和路由
+
+| 对比项 | 条件边 | Command |
+| --- | --- | --- |
+| 路由写在哪 | 图的构建处，独立的路由函数 | 节点内部，随返回值一起给出 |
+| 能否同时更新状态 | 不能，路由函数只读状态 | 能，`update` 与 `goto` 一起返回 |
+| 适合 | 纯粹的分支判断 | 节点算完结果，顺便决定去向 |
+
+```py title="command.py"
+from typing import TypedDict
+from langgraph.graph import StateGraph, START, END
+
+class State(TypedDict):
+    score: int
+    result: str
+
+from typing import Literal
+from langgraph.types import Command
+
+
+def grade(state: State) -> Command[Literal["pass_node", "fail_node"]]:
+    goto = "pass_node" if state["score"] >= 60 else "fail_node"
+    return Command(
+        update={"result": "评分完成"},  # 更新状态
+        goto=goto,                      # 决定下一个节点
+    )
+
+
+def pass_node(state: State) -> dict:
+    return {"result": state["result"] + "，通过"}
+
+
+def fail_node(state: State) -> dict:
+    return {"result": state["result"] + "，未通过"}
+
+
+builder = StateGraph(State)
+builder.add_node("grade", grade)
+builder.add_node("pass_node", pass_node)
+builder.add_node("fail_node", fail_node)
+builder.add_edge(START, "grade")       # 注意：grade 不需要再连出边
+builder.add_edge("pass_node", END)
+builder.add_edge("fail_node", END)
+
+graph = builder.compile()
+print(graph.invoke({"score": 80, "result": ""}))
+# {'score': 80, 'result': '评分完成，通过'}
+```
+
+`Command(goto=...)` 不会取消已经注册的普通出边。要求分支互斥时，需移除指向其他后续节点的固定出边。
+
+## 工具调用循环
+
+`tools_condition` 检查最后一条模型消息中的 `tool_calls`。有调用请求时进入 `ToolNode`，将执行结果作为 `ToolMessage` 写回，再次调用模型。没有请求时结束。
+
+```mermaid title="ReAct 循环"
+graph TD
+  S[START] --> M[model]
+  M -.有工具调用.-> T[tools]
+  M -.没有工具调用.-> E[END]
+  T --> M
+```
+
+示例使用 [模型配置](/blog/langgraph#模型配置) 的 `llm.py`，模型需支持工具调用。工具消息的结构见 [原生工具调用](/blog/agent_01)。
+
+```py title="react_loop.py"
+from langgraph.graph import StateGraph, START, END
+from llm import model
+
+from langchain_core.tools import tool
+from langgraph.graph import MessagesState
+from langgraph.prebuilt import ToolNode, tools_condition
+
+
+@tool
+def get_weather(city: str) -> str:
+    """返回指定城市的模拟天气。"""
+    return f"{city}：晴，25℃"
+
+
+tools = [get_weather]
+model_with_tools = model.bind_tools(tools)
+
+
+def call_model(state: MessagesState) -> dict:
+    return {"messages": [model_with_tools.invoke(state["messages"])]}
+
+
+builder = StateGraph(MessagesState)
+builder.add_node("model", call_model)
+builder.add_node("tools", ToolNode(tools))
+
+builder.add_edge(START, "model")
+builder.add_conditional_edges("model", tools_condition)  # 有工具调用 → tools，否则 → END
+builder.add_edge("tools", "model")                       # 工具执行完，回到模型
+
+agent = builder.compile()
+result = agent.invoke({"messages": [("user", "北京天气怎么样？")]})
+print(result["messages"][-1].text)
+```
+
+## 子图
+
+### 共享状态字段
+
+将已编译的子图注册为父图节点。父图与子图通过同名字段交换数据，子图的私有字段保留在内部。
+
+```py title="subgraph_shared.py"
+from langgraph.graph import StateGraph, START, END
+
+from typing import TypedDict
+
+
+class SubState(TypedDict):
+    foo: str  # 与父图共享
+    bar: str  # 子图私有，父图看不到
+
+
+def sub_1(state: SubState) -> dict:
+    return {"bar": "bar"}
+
+
+def sub_2(state: SubState) -> dict:
+    return {"foo": state["foo"] + state["bar"]}
+
+
+sub_builder = StateGraph(SubState)
+sub_builder.add_node(sub_1)
+sub_builder.add_node(sub_2)
+sub_builder.add_edge(START, "sub_1")
+sub_builder.add_edge("sub_1", "sub_2")
+sub_builder.add_edge("sub_2", END)
+subgraph = sub_builder.compile()
+
+
+class ParentState(TypedDict):
+    foo: str
+
+
+def node_1(state: ParentState) -> dict:
+    return {"foo": "hi! " + state["foo"]}
+
+
+parent = StateGraph(ParentState)
+parent.add_node("node_1", node_1)
+parent.add_node("node_2", subgraph)  # 编译好的子图直接当节点
+parent.add_edge(START, "node_1")
+parent.add_edge("node_1", "node_2")
+parent.add_edge("node_2", END)
+
+print(parent.compile().invoke({"foo": "foo"}))  # {'foo': 'hi! foobar'}
+```
+
+### 嵌套子图
+
+从最内层开始编译，逐层注册为上一级的节点。
+
+```py title="subgraph_nested.py"
+from typing import TypedDict
+from langgraph.graph import StateGraph, START, END
+
+class State(TypedDict):
+    foo: str
+
+
+def g1(state: State) -> dict:
+    return {"foo": state["foo"] + "-g"}
+
+
+grand_builder = StateGraph(State)
+grand_builder.add_node(g1)
+grand_builder.add_edge(START, "g1")
+grand_builder.add_edge("g1", END)
+grand = grand_builder.compile()
+
+child_builder = StateGraph(State)
+child_builder.add_node("grand", grand)   # 孙图放进子图
+child_builder.add_edge(START, "grand")
+child_builder.add_edge("grand", END)
+child = child_builder.compile()
+
+
+def p1(state: State) -> dict:
+    return {"foo": state["foo"] + "-p"}
+
+
+parent = StateGraph(State)
+parent.add_node(p1)
+parent.add_node("child", child)          # 子图放进父图
+parent.add_edge(START, "p1")
+parent.add_edge("p1", "child")
+parent.add_edge("child", END)
+
+print(parent.compile().invoke({"foo": "x"}))  # {'foo': 'x-p-g'}
+```
+
+### 返回父图节点
+
+`Command.PARENT` 将跳转目标指定为父图节点。下例从子图的 `sub_a` 返回父图的 `parent_b`，并合并日志字段。
+
+```py title="command_parent.py"
+from langgraph.graph import StateGraph, START, END
+
+import operator
+from typing import TypedDict, Annotated
+from langgraph.types import Command
+
+
+class State(TypedDict):
+    logs: Annotated[list[str], operator.add]
+
+
+def sub_a(state: State) -> Command:
+    return Command(
+        update={"logs": ["子图节点：跳回父图"]},
+        goto="parent_b",          # 父图中的节点
+        graph=Command.PARENT,     # 指明 goto 的目标在父图
+    )
+
+
+sub_builder = StateGraph(State)
+sub_builder.add_node(sub_a)
+sub_builder.add_edge(START, "sub_a")
+subgraph = sub_builder.compile()
+
+
+def parent_a(state: State) -> dict:
+    return {"logs": ["parent_a"]}
+
+
+def parent_b(state: State) -> dict:
+    return {"logs": ["parent_b"]}
+
+
+parent = StateGraph(State)
+parent.add_node(parent_a)
+parent.add_node("sub", subgraph)
+parent.add_node(parent_b)
+parent.add_edge(START, "parent_a")
+parent.add_edge("parent_a", "sub")
+parent.add_edge("parent_b", END)
+
+print(parent.compile().invoke({"logs": []}))
+# {'logs': ['parent_a', '子图节点：跳回父图', 'parent_b']}
+```

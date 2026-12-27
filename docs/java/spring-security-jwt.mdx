@@ -1,21 +1,22 @@
 ---
-title: 'Spring Security 与 JWT：登录、令牌和权限'
-description: '实现密码校验、JWT 签发与一次解析的认证过滤器，明确 401、403、CSRF 和密钥配置的边界。'
+title: 'Spring Security 登录与 JWT 认证'
+description: '在 Spring Boot 用户接口中加入密码校验、JWT 签发和请求过滤，分别处理未认证与权限不足。'
 category: 'Java'
 tags: 'Spring Security,JWT,鉴权'
 date: '2026-08-05'
-readTime: '15 分钟'
+readTime: '14 分钟'
 author: 'Gin'
+type: '教程'
 IS_SHOW: TRUE
 ---
 
-使用 Java 17、Spring Boot 3.5.x、Spring Security 6.x、JJWT 0.12.6 和 Jackson 2。沿用 [Spring Boot 与 MyBatis 工程](/blog/spring-boot-mybatis) 的 POM、`Result`、`BusinessException` 和请求体验证处理，包名为 `com.example.notes`。
+登录接口校验用户名和密码，返回有时限的访问令牌。后续请求通过 `Authorization` 头提交 Bearer 令牌，过滤器验证令牌后加载用户，将身份和权限写入当前请求的 `SecurityContext`。
 
-认证流程：校验密码 → 签发令牌 → 读取 Bearer 请求头 → 验证签名和时效 → 加载当前用户 → 建立 SecurityContext。
+示例基于 [Spring Boot 与 MyBatis 用户接口](/blog/spring-boot-mybatis)，复用 `Result`、`BusinessException` 和请求校验处理器。版本为 Java 17、Spring Boot 3.5.x、Spring Security 6.x、JJWT 0.12.6 和 Jackson 2。
 
-## 依赖与必填密钥
+## 依赖与环境变量
 
-在主工程 `dependencies` 中加入：
+将以下依赖加入 `pom.xml`。
 
 ```xml title="pom.xml：鉴权依赖" showLineNumbers
 <dependency>
@@ -42,6 +43,8 @@ IS_SHOW: TRUE
 </dependency>
 ```
 
+把 `autoconfigure` 合并到已有的 `spring` 节点下，`jwt` 与 `spring` 同级。示例关闭了默认用户自动配置，启动时需要提供 `UserDetailsService`。
+
 ```yaml title="application.yml：合并到原配置" showLineNumbers
 spring:
   autoconfigure:
@@ -52,11 +55,13 @@ jwt:
   ttl-seconds: 7200
 ```
 
-将 `autoconfigure` 合并到已有的 `spring` 节点，而不是重复定义顶层 `spring`。此处显式关闭默认用户自动配置，要求工程提供下面的演示用户服务或自己的用户服务。
+| 变量 | 用途 |
+| --- | --- |
+| `JWT_SIGNING_KEY_BASE64` | 32 字节随机密钥的 Base64 编码 |
+| `SPRING_PROFILES_ACTIVE` | 设为 `demo` 时启用内存用户 |
+| `DEMO_PASSWORD_HASH` | 演示用户的 BCrypt 哈希 |
 
-密钥不提供开发默认值；缺失、Base64 格式错误或字节长度不合要求时启动失败。下面固定 HS256，配置为随机生成的 32 字节密钥再做 Base64 编码；Base64 只是传输格式，不增加密钥熵。
-
-可在本机 PowerShell 中生成本次开发环境的密钥，然后通过该进程的环境变量启动应用。输出不应提交到仓库。
+以下 PowerShell 命令为本地开发进程生成密钥。启动应用时使用同一终端，密钥保留在环境变量中。重新生成密钥后，旧密钥签发的令牌将无法通过当前校验。
 
 ```powershell title="为当前开发进程生成随机密钥" showLineNumbers
 $jwtKeyBytes = New-Object byte[] 32
@@ -70,9 +75,21 @@ try {
 }
 ```
 
-## JWT 签发与一次解析
+## 签发与解析令牌
 
 ```java title="security/JwtService.java" showLineNumbers
+package com.example.notes.security;
+
+import io.jsonwebtoken.Claims;
+import io.jsonwebtoken.Jwts;
+import io.jsonwebtoken.io.Decoders;
+import io.jsonwebtoken.security.Keys;
+import java.time.Instant;
+import java.util.Date;
+import javax.crypto.SecretKey;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Component;
+
 @Component
 public class JwtService {
     private final SecretKey key;
@@ -121,19 +138,31 @@ public class JwtService {
 }
 ```
 
-`parseSignedClaims` 验证签名和已声明的时间约束，不是简单解码 JSON。代码额外要求发行者、subject 和过期时间；一次请求只解析一次，避免先 `validateToken` 再取用户名导致重复验签。
+| 字段 | 示例值或来源 | 用途 |
+| --- | --- | --- |
+| `iss` | `notes` | 校验发行者 |
+| `sub` | 已认证用户名 | 查找当前用户 |
+| `iat` | 签发时间 | 记录签发时刻 |
+| `exp` | 签发时间加 7200 秒 | 限制有效期 |
+| `platform` | `web` | 通过 `claims.get("platform", String.class)` 读取 |
 
-`claims.getSubject()` 读取 subject，`claims.get("platform", String.class)` 读取自定义字段；写入和读取类型要一致。真实系统可用稳定的用户 ID 作为 subject。本示例用演示用户名查用户，不把一个客户端传来的角色直接当成权限。
+`parseSignedClaims` 验证签名和时间约束，示例还要求发行者匹配、用户名非空且存在过期时间。JWT 载荷可以被持有者读取，密码等敏感信息应留在服务端。
 
-JWT 的载荷通常可被持有者读取，签名不等于加密，令牌里不放密码或其他需要保密的内容。
+## 演示用户与密码校验
 
-## 密码哈希与演示用户
-
-`PasswordEncoder.encode(rawPassword)` 在注册时生成待存储的哈希；`matches(rawPassword, storedHash)` 在登录时校验。BCrypt 带随机盐，两次生成的字符串通常不同，不能用“重新 encode 后比较字符串”验证密码。
-
-下面的用户存储只在 `demo` profile 下启用，用户名为 `demo`，已生成的 BCrypt 哈希从必填环境变量 `DEMO_PASSWORD_HASH` 注入。需要真实用户时，实现同一个 `UserDetailsService` 接口，从数据库加载用户、哈希、状态和权限。
+`demo` 环境从 `DEMO_PASSWORD_HASH` 读取用户 `demo` 的密码哈希，并授予 `ROLE_USER`。数据库用户可以通过相同的 `UserDetailsService` 接口加载。
 
 ```java title="security/DemoUsersConfig.java" showLineNumbers
+package com.example.notes.security;
+
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Profile;
+import org.springframework.security.core.userdetails.User;
+import org.springframework.security.core.userdetails.UserDetailsService;
+import org.springframework.security.provisioning.InMemoryUserDetailsManager;
+
 @Configuration
 @Profile("demo")
 // 仅在 demo 环境装配内存用户，密码字段接收已生成的哈希
@@ -148,9 +177,15 @@ public class DemoUsersConfig {
 }
 ```
 
-如果需要生成本地演示哈希，可以在已配置依赖的工程里运行下列普通 Java 类。它从交互控制台读取密码并打印哈希，不会创建默认账户或写入数据库。
+在交互式控制台运行以下 Java 类生成本地测试哈希，将输出设置为 `DEMO_PASSWORD_HASH`。登录校验使用 `matches`。BCrypt 每次编码会使用随机盐，重新编码相同密码也可能得到不同结果。
 
 ```java title="tools/PasswordHashTool.java" showLineNumbers
+package com.example.notes.tools;
+
+import java.io.Console;
+import java.util.Arrays;
+import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
+
 public class PasswordHashTool {
     public static void main(String[] args) {
         Console console = System.console();
@@ -170,11 +205,20 @@ public class PasswordHashTool {
 }
 ```
 
-本地运行时显式设置 `SPRING_PROFILES_ACTIVE=demo` 与 `DEMO_PASSWORD_HASH`。没有演示配置或其他 `UserDetailsService` 实现时，下面依赖该服务的组件应无法启动。
-
 ## 登录接口
 
 ```java title="security/AuthController.java" showLineNumbers
+package com.example.notes.security;
+
+import com.example.notes.common.BusinessException;
+import com.example.notes.common.Result;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotBlank;
+import org.springframework.http.HttpStatus;
+import org.springframework.security.core.userdetails.*;
+import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.web.bind.annotation.*;
+
 @RestController
 @RequestMapping("/auth")
 public class AuthController {
@@ -214,13 +258,40 @@ public class AuthController {
 }
 ```
 
-请求体形如 `{"username":"demo","password":"本地设置的密码"}`。响应中的 `accessToken` 在后续请求中放入 `Authorization: Bearer <token>`。该接口用于讲清签发链路；部署时还需统一登录速率限制、失败审计和密码策略。
+向 `POST /auth/login` 提交 JSON 请求体，将 `password` 替换为生成演示哈希时输入的密码。
 
-## 认证失败与权限不足
+~~~json
+{"username":"demo","password":"本地演示密码"}
+~~~
 
-401 表示缺少有效认证，403 表示当前身份没有权限。过滤器链中的失败需要 Security 的处理器；Controller 的全局异常处理器不能替代它。
+成功响应中的 `data.accessToken` 用于后续请求头 `Authorization: Bearer <token>`。`data.expiresIn` 的单位是秒。部署环境还需配置登录限流、失败审计与密码策略。
+
+## 认证与授权失败
+
+| HTTP 状态 | 触发条件 | 处理器 |
+| --- | --- | --- |
+| 401 | 访问受保护资源时缺少有效身份 | `AuthenticationEntryPoint` |
+| 403 | 已认证用户缺少目标权限 | `AccessDeniedHandler` |
+
+这两类失败发生在 Security 过滤器链，由以下组件写入 JSON 响应。登录接口内的业务异常仍交给 MVC 处理。
 
 ```java title="security/JsonSecurityErrors.java" showLineNumbers
+package com.example.notes.security;
+
+import com.example.notes.common.Result;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.core.AuthenticationException;
+import org.springframework.security.web.AuthenticationEntryPoint;
+import org.springframework.security.web.access.AccessDeniedHandler;
+import org.springframework.stereotype.Component;
+
 @Component
 public class JsonSecurityErrors implements AuthenticationEntryPoint, AccessDeniedHandler {
     private final ObjectMapper mapper;
@@ -251,11 +322,27 @@ public class JsonSecurityErrors implements AuthenticationEntryPoint, AccessDenie
 }
 ```
 
-## 过滤器与认证上下文
-
-`OncePerRequestFilter` 提供一次过滤的常用基类。此处不标注 `@Component`，随后只通过配置注册到 Security 过滤器链，避免同时作为普通 Servlet Filter 自动注册。
+## 请求过滤器
 
 ```java title="security/JwtAuthenticationFilter.java" showLineNumbers
+package com.example.notes.security;
+
+import io.jsonwebtoken.Claims;
+import io.jsonwebtoken.JwtException;
+import jakarta.servlet.FilterChain;
+import jakarta.servlet.ServletException;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+import java.io.IOException;
+import org.springframework.security.authentication.BadCredentialsException;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.AuthenticationException;
+import org.springframework.security.core.context.SecurityContext;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.core.userdetails.UserDetails;
+import org.springframework.security.core.userdetails.UserDetailsService;
+import org.springframework.web.filter.OncePerRequestFilter;
+
 public class JwtAuthenticationFilter extends OncePerRequestFilter {
     private final JwtService tokens;
     private final UserDetailsService users;
@@ -305,13 +392,27 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
 }
 ```
 
-没有请求头时继续，由后面的授权规则判断该路径是否公开；有错误 Bearer 令牌时直接返回 401。登录路径跳过令牌解析，避免旧令牌干扰重新登录。
+1. 登录路径跳过令牌解析，其他路径缺少请求头时继续执行后续授权规则。
+2. 收到 Bearer 令牌后解析一次，使用 `sub` 读取当前用户状态与权限。
+3. 验证成功后设置认证上下文。令牌无效或账户不可用时清空上下文，返回 HTTP 401。
 
-加载当前用户的好处是能反映禁用状态和最新权限；示例也避免将用户名字符串当成唯一的“已认证”依据。SecurityContext 保存本次请求的认证信息，不会因此创建服务器登录 Session。
-
-## Security 配置与 CSRF 边界
+## 路径权限与会话
 
 ```java title="security/SecurityConfig.java" showLineNumbers
+package com.example.notes.security;
+
+import org.springframework.boot.web.servlet.FilterRegistrationBean;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.security.config.annotation.web.builders.HttpSecurity;
+import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
+import org.springframework.security.config.http.SessionCreationPolicy;
+import org.springframework.security.core.userdetails.UserDetailsService;
+import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
+import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
+
 @Configuration
 public class SecurityConfig {
     @Bean
@@ -351,8 +452,17 @@ public class SecurityConfig {
 }
 ```
 
-这里关闭 CSRF 的前提是凭证由客户端显式放入 Authorization 请求头，浏览器不会自动附带用于认证的 Cookie。若改用 Cookie、表单或其他自动携带凭证的方案，必须重新评估 CSRF 防护；“前后端分离”或“使用 JWT”本身都不是关闭它的充分条件。跨域调用还要单独配置 CORS。
+`FilterRegistrationBean` 禁用独立的 Servlet 注册，过滤器只在 Security 链中执行。`STATELESS` 配置下，每次请求都依据传入的凭证建立认证上下文。
 
-引入 Security 后的默认行为还受请求类型、内容协商等影响，可能是登录页重定向或 401，不能概括为“所有请求都会跳登录页”。显式配置过滤器链后，以这里的路径和错误处理规则为准。
+本例关闭 CSRF 防护的前提是客户端显式发送认证头，浏览器不会自动附带认证凭证。采用 Cookie 或其他自动发送凭证的方式时，需重新配置 CSRF 防护。跨域访问另行配置 CORS。
 
-`hasRole("ADMIN")` 对应 `ROLE_ADMIN` 权限；演示账户只有 `ROLE_USER`，访问已存在的管理接口会得到 403。JWT 和用户存储承担不同职责，退出登录、撤销令牌不能仅靠客户端删除字符串实现：若采用 [Redis](/blog/spring-redis-identifiers) 黑名单，需要独立的撤销检查与令牌剩余 TTL。
+### 验证结果
+
+| 请求 | 条件 | 预期结果 |
+| --- | --- | --- |
+| `POST /auth/login` | 演示账号与正确密码 | 200，返回访问令牌 |
+| `GET /users` | 无令牌或令牌过期 | 401 |
+| `GET /users` | 有效的演示令牌 | 200 |
+| `GET /admin/users` | 只有 `ROLE_USER` | 403 |
+
+`hasRole("ADMIN")` 匹配 `ROLE_ADMIN`。删除客户端保存的令牌无法撤销已发出的副本。服务端如需提前撤销，可在 [Redis](/blog/spring-redis-identifiers) 中记录令牌标识和剩余有效期，并在认证时检查撤销状态。

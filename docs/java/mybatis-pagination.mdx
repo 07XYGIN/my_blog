@@ -1,0 +1,219 @@
+---
+title: 'MyBatis 分页与一对多映射'
+description: '为用户列表增加 PageHelper 分页，按用户 ID 查询订单，并区分按用户分页与按连接结果分页。'
+category: 'Java'
+tags: 'MyBatis,PageHelper,分页,一对多'
+date: '2026-08-05'
+readTime: '6 分钟'
+author: 'Gin'
+type: '教程'
+IS_SHOW: TRUE
+---
+
+用户列表以用户为分页单位。一个用户有 5 条订单时，直接对连接结果执行 `LIMIT 5`，第一页可能只包含这一个用户。
+
+以下代码基于 [Spring Boot 与 MyBatis 用户接口](/blog/spring-boot-mybatis)，复用 `UserMapper`、`UserDto`、`Result` 和 `BusinessException`。分页和订单查询可以分别接入。
+
+## 注册 PageHelper
+
+原生 MyBatis 支持直接编写 `LIMIT` 和 `OFFSET`。使用 PageHelper 时，在 `pom.xml` 的 `dependencies` 中添加核心插件。
+
+```xml title="pom.xml：额外依赖" showLineNumbers
+<dependency>
+    <groupId>com.github.pagehelper</groupId>
+    <!-- 使用核心插件，随后显式注册 PageInterceptor -->
+    <artifactId>pagehelper</artifactId>
+    <version>6.1.0</version>
+</dependency>
+```
+
+```java title="config/PageHelperConfig.java" showLineNumbers
+package com.example.notes.config;
+
+import com.github.pagehelper.PageInterceptor;
+import java.util.Properties;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+
+@Configuration
+public class PageHelperConfig {
+    @Bean
+    public PageInterceptor pageInterceptor() {
+        PageInterceptor interceptor = new PageInterceptor();
+        Properties properties = new Properties();
+        properties.setProperty("helperDialect", "mysql"); // 按目标数据库生成分页语法
+        properties.setProperty("reasonable", "false");
+        interceptor.setProperties(properties);
+        return interceptor;
+    }
+}
+```
+
+MyBatis Starter 会注册容器中的 `Interceptor`。已有 PageHelper Starter 或自定义会话工厂时，先检查插件是否已经注册。
+
+## 用户列表分页
+
+```java title="user/PageResult.java" showLineNumbers
+package com.example.notes.user;
+
+import com.github.pagehelper.PageInfo;
+import java.util.List;
+
+public record PageResult<T>(int pageNum, int pageSize, long total, List<T> list) {
+    // total 为符合条件的总条数，list 只包含本页数据
+    public static <T> PageResult<T> from(PageInfo<T> info) {
+        return new PageResult<>(info.getPageNum(), info.getPageSize(),
+                info.getTotal(), info.getList());
+    }
+}
+```
+
+```java title="user/UserPageController.java" showLineNumbers
+package com.example.notes.user;
+
+import com.example.notes.common.BusinessException;
+import com.example.notes.common.Result;
+import com.github.pagehelper.Page;
+import com.github.pagehelper.PageHelper;
+import com.github.pagehelper.PageInfo;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.bind.annotation.*;
+
+@RestController
+@RequestMapping("/users")
+public class UserPageController {
+    private final UserMapper mapper;
+
+    public UserPageController(UserMapper mapper) {
+        this.mapper = mapper;
+    }
+
+    @GetMapping("/page")
+    public Result<PageResult<UserDto>> page(
+            @RequestParam(defaultValue = "1") int pageNum,
+            @RequestParam(defaultValue = "10") int pageSize,
+            @RequestParam(required = false) String name) {
+        if (pageNum < 1 || pageSize < 1 || pageSize > 100) {
+            throw new BusinessException(HttpStatus.BAD_REQUEST, "分页参数不合法");
+        }
+        // 只对紧接着的查询分页，退出作用域后清理线程上下文
+        try (Page<UserDto> ignored = PageHelper.startPage(pageNum, pageSize)) {
+            PageInfo<UserDto> info = new PageInfo<>(mapper.selectByCondition(name));
+            return Result.success(PageResult.from(info));
+        }
+    }
+}
+```
+
+`PageHelper.startPage` 在当前线程设置分页参数，紧接着执行的查询会读取该配置。将设置和目标查询放在同一个 `try` 块内，可在退出时清理分页上下文。
+
+| 请求 | 结果 |
+| --- | --- |
+| `GET /users/page` | 第 1 页，每页 10 条 |
+| `GET /users/page?pageNum=2&pageSize=5` | 按 ID 排序后取第 6 到 10 条 |
+| `GET /users/page?pageSize=101` | 超过上限，返回 HTTP 400 |
+
+## 用户与订单的一对多映射
+
+在已有 `users` 表的数据库中创建订单表。`user_id` 引用用户主键。
+
+~~~sql
+CREATE TABLE orders (
+    id BIGINT PRIMARY KEY AUTO_INCREMENT,
+    user_id BIGINT NOT NULL,
+    amount DECIMAL(12, 2) NOT NULL,
+    FOREIGN KEY (user_id) REFERENCES users(id)
+);
+~~~
+
+### 订单查询
+
+```java title="user/OrderDto.java" showLineNumbers
+package com.example.notes.user;
+
+import java.math.BigDecimal;
+
+public record OrderDto(Long id, Long userId, BigDecimal amount) {}
+```
+
+```java title="user/UserWithOrders.java" showLineNumbers
+package com.example.notes.user;
+
+import java.util.List;
+
+public class UserWithOrders {
+    private Long id;
+    private String userName;
+    private List<OrderDto> orders; // collection 将同一用户的订单映射到这里
+
+    public Long getId() { return id; }
+    public void setId(Long id) { this.id = id; }
+    public String getUserName() { return userName; }
+    public void setUserName(String userName) { this.userName = userName; }
+    public List<OrderDto> getOrders() { return orders; }
+    public void setOrders(List<OrderDto> orders) { this.orders = orders; }
+}
+```
+
+```java title="user/OrderMapper.java" showLineNumbers
+package com.example.notes.user;
+
+import org.apache.ibatis.annotations.Mapper;
+import org.apache.ibatis.annotations.Param;
+import java.util.List;
+
+@Mapper
+public interface OrderMapper {
+    // 父查询把用户 ID 交给子查询，返回该用户的全部订单
+    List<OrderDto> selectByUserId(@Param("userId") long userId);
+}
+```
+
+```xml title="mapper/OrderMapper.xml" showLineNumbers
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.notes.user.OrderMapper">
+    <resultMap id="orderMap" type="com.example.notes.user.OrderDto">
+        <!-- 列名与 record 的构造参数按顺序对应 -->
+        <constructor>
+            <idArg column="id" javaType="java.lang.Long"/>
+            <arg column="user_id" javaType="java.lang.Long"/>
+            <arg column="amount" javaType="java.math.BigDecimal"/>
+        </constructor>
+    </resultMap>
+    <select id="selectByUserId" resultMap="orderMap">
+        SELECT id, user_id, amount FROM orders WHERE user_id = #{userId} ORDER BY id
+    </select>
+</mapper>
+```
+
+### 将订单挂到用户对象
+
+在 `UserMapper` 接口中声明 `UserWithOrders selectWithOrders(@Param("id") long id);`，在 `UserMapper.xml` 的 `mapper` 元素中加入以下映射和查询。
+
+```xml title="UserMapper.xml：新增映射和查询" showLineNumbers
+<resultMap id="userWithOrdersMap" type="com.example.notes.user.UserWithOrders">
+    <id property="id" column="id"/>
+    <result property="userName" column="user_name"/>
+    <!-- 以父行 id 执行子查询；批量加载用户时留意 N+1 次查询 -->
+    <collection property="orders" column="id" fetchType="eager"
+                select="com.example.notes.user.OrderMapper.selectByUserId"/>
+</resultMap>
+<select id="selectWithOrders" resultMap="userWithOrdersMap">
+    SELECT id, user_name FROM users WHERE id = #{id}
+</select>
+```
+
+调用 `selectWithOrders(1L)` 时，MyBatis 先读取用户，再将该行的 `id` 传给 `selectByUserId`。用户存在但没有订单时，订单集合为空。
+
+## 列表查询与 N+1
+
+嵌套查询用于单个用户时通常执行两条 SQL。若列表一次查出 N 个不同用户，再逐个查询订单，查询次数会增加到 N+1。
+
+| 方案 | 查询方式 | 分页位置 |
+| --- | --- | --- |
+| 批量查询 | 查询一页用户，再按这批 ID 查询订单并分组 | 用户查询 |
+| JOIN 与嵌套结果映射 | 为用户和订单设置独立的列别名与主键映射 | 先取一页用户，再连接订单 |
+
+用同一页包含多笔订单的用户验证结果时，核对用户总数、当页用户数和每个用户的订单数。

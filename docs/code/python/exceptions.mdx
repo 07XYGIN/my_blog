@@ -1,9 +1,10 @@
 ---
-title: '处理异常与主动报错'
-description: '按错误类型处理失败，理解 else 与 finally，并使用 raise 表达不满足的条件。'
+title: 'Python 异常捕获与抛出'
+description: '按异常类型处理输入错误，使用 raise 传递原始异常或补充原因。'
 language: 'python'
 tags: 'Python,异常,基础语法'
 date: '2026-08-10'
+type: '代码片段'
 IS_SHOW: TRUE
 ---
 
@@ -25,9 +26,7 @@ for text in ("2", "0", "hello"):
     divide_from_text(text)
 ```
 
-## 捕获失败与收尾
-
-适用 Python 3.10+，无需第三方依赖。
+## 异常处理顺序
 
 | 部分 | 什么时候执行 |
 | --- | --- |
@@ -36,9 +35,9 @@ for text in ("2", "0", "hello"):
 | `else` | `try` 没有抛出异常时执行 |
 | `finally` | 离开这组异常处理时执行，适合释放资源 |
 
-优先捕获能够处理的具体错误类型。一个宽泛的 `except Exception` 若只打印后继续，容易把程序错误当成成功结果；文件资源通常优先使用 `with` 管理。
+输入 `"2"` 时进入 `else`，`"0"` 触发 `ZeroDivisionError`，`"hello"` 触发 `ValueError`。三次调用都会执行 `finally`。
 
-## 主动抛出与继续传播
+## 抛出异常
 
 ```python title="raise_demo.py" showLineNumbers
 def parse_positive_number(value: str) -> int:
@@ -54,4 +53,8 @@ def parse_positive_number(value: str) -> int:
 print(parse_positive_number("3"))
 ```
 
-`raise ValueError(...)` 表示输入不满足约束；`raise ... from exc` 在提供更明确错误信息的同时，保留原始原因。若在 `except` 中完成记录后要继续向外传播原异常，使用不带参数的 `raise`。
+| 写法 | 作用 |
+| --- | --- |
+| `raise ValueError("数值必须大于 0")` | 报告约束错误 |
+| `raise ValueError("请输入整数") from exc` | 添加错误说明并保留原始原因 |
+| `raise` | 在异常处理块中重新抛出当前异常 |

@@ -1,0 +1,233 @@
+---
+title: 'LangGraph 流式输出与运行事件'
+description: '按节点接收状态变化、模型消息和自定义进度，识别子图事件与中断。'
+category: 'Agent'
+tags: 'LangGraph,Streaming,消息,中断'
+date: '2026-08-10'
+readTime: '6 分钟'
+author: 'Gin'
+type: '知识笔记'
+IS_SHOW: TRUE
+---
+
+[LangGraph](/blog/langgraph) 的 `stream_mode` 指定每次迭代返回的数据。
+
+| stream_mode | 流出的内容 |
+| --- | --- |
+| `values` | 每一步结束后的**完整状态**（第一个是输入状态） |
+| `updates` | 每个节点返回的**状态更新**，带节点名 |
+| `messages` | 节点里调用聊天模型产生的**逐 token 输出** |
+| `custom` | 节点通过写入器发送的自定义数据 |
+
+## 完整状态与增量更新
+
+两个节点依次追加 `A` 和 `B`。`values` 包含初始状态和每一步的结果，`updates` 只返回各节点写入的字段。
+
+```py title="stream_basic.py"
+from typing import TypedDict
+from langgraph.graph import StateGraph, START, END
+
+class State(TypedDict):
+    text: str
+
+
+def a(state: State) -> dict:
+    return {"text": state["text"] + "A"}
+
+
+def b(state: State) -> dict:
+    return {"text": state["text"] + "B"}
+
+
+builder = StateGraph(State)
+builder.add_node(a)
+builder.add_node(b)
+builder.add_edge(START, "a")
+builder.add_edge("a", "b")
+builder.add_edge("b", END)
+graph = builder.compile()
+
+text_graph = graph
+for chunk in graph.stream({"text": ""}, stream_mode="values"):
+    print(chunk)
+# {'text': ''}
+# {'text': 'A'}
+# {'text': 'AB'}
+
+for chunk in graph.stream({"text": ""}, stream_mode="updates"):
+    print(chunk)
+# {'a': {'text': 'A'}}
+# {'b': {'text': 'AB'}}
+```
+
+## 模型消息
+
+`messages` 返回消息块和元数据。按 `metadata["langgraph_node"]` 可筛选来源节点。模型实例从 [llm.py](/blog/langgraph#模型配置) 导入。
+
+```py title="stream_messages.py"
+from langgraph.graph import StateGraph, START, END, MessagesState
+from llm import model
+
+def call_model(state: MessagesState) -> dict:
+    return {"messages": [model.invoke(state["messages"])]}
+
+
+builder = StateGraph(MessagesState)
+builder.add_node("llm", call_model)
+builder.add_edge(START, "llm")
+builder.add_edge("llm", END)
+graph = builder.compile()
+
+for chunk, metadata in graph.stream(
+    {"messages": [("user", "介绍一下 LangGraph")]},
+    stream_mode="messages",
+):
+    if metadata["langgraph_node"] == "llm":  # 只显示来自 llm 节点的输出
+        print(chunk.text, end="", flush=True)
+```
+
+## 自定义进度
+
+`get_stream_writer()` 取得当前运行的写入函数。节点发送的进度独立于状态更新。
+
+```py title="stream_custom.py"
+from typing import TypedDict
+from langgraph.graph import StateGraph, START, END
+
+class State(TypedDict):
+    text: str
+
+from langgraph.config import get_stream_writer
+
+
+def a(state: State) -> dict:
+    writer = get_stream_writer()
+    writer({"progress": "a 开始"})
+    return {"text": state["text"] + "A"}
+
+
+def b(state: State) -> dict:
+    get_stream_writer()({"progress": "b 开始"})
+    return {"text": state["text"] + "B"}
+
+
+builder = StateGraph(State)
+builder.add_sequence([a, b])
+builder.add_edge(START, "a")
+builder.add_edge("b", END)
+graph = builder.compile()
+
+for chunk in graph.stream({"text": ""}, stream_mode="custom"):
+    print(chunk)
+# {'progress': 'a 开始'}
+# {'progress': 'b 开始'}
+```
+
+## 同时订阅多种模式
+
+以下两个示例沿用自定义进度图。默认输出为 `(模式名, 数据)`。
+
+```py title="stream_multi.py"
+for chunk in graph.stream({"text": ""}, stream_mode=["updates", "custom"]):
+    print(chunk)
+# ('custom', {'progress': 'a 开始'})
+# ('updates', {'a': {'text': 'A'}})
+# ('custom', {'progress': 'b 开始'})
+# ('updates', {'b': {'text': 'AB'}})
+```
+
+LangGraph 1.1+ 的 `version="v2"` 将返回值统一为包含 `type`、`ns`、`data` 的字典。
+
+```py title="stream_v2.py"
+for part in graph.stream({"text": ""}, stream_mode=["updates", "custom"], version="v2"):
+    print(part)
+# {'type': 'custom', 'ns': (), 'data': {'progress': 'a 开始'}}
+# {'type': 'updates', 'ns': (), 'data': {'a': {'text': 'A'}}}
+# ...
+```
+
+## 子图事件
+
+`subgraphs=True` 会附带命名空间。空元组表示父图，非空元组表示子图路径。
+
+```py title="stream_subgraphs.py"
+from typing import TypedDict
+from langgraph.graph import StateGraph, START, END
+
+class State(TypedDict):
+    text: str
+
+child = StateGraph(State)
+child.add_node("inner", lambda state: {"text": state["text"] + "A"})
+child.add_edge(START, "inner")
+child.add_edge("inner", END)
+parent = StateGraph(State)
+parent.add_node("outer", child.compile())
+parent.add_edge(START, "outer")
+parent.add_edge("outer", END)
+parent_graph = parent.compile()
+
+for chunk in parent_graph.stream({"text": ""}, stream_mode="updates", subgraphs=True):
+    print(chunk)
+# (('outer:<任务ID>',), {'inner': {'text': 'A'}})   子图内部的节点
+# ((), {'outer': {'text': 'A'}})                    父图层面的节点
+```
+
+## 流式中断与恢复
+
+`updates` 模式通过 `__interrupt__` 返回待处理的中断。恢复过程见 [中断与人工审核](/blog/langgraph-interrupt)。
+
+```py title="stream_interrupt.py"
+from typing import TypedDict
+from langgraph.graph import StateGraph, START, END
+from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.types import interrupt, Command
+
+class State(TypedDict):
+    ok: bool
+
+
+def review(state: State) -> dict:
+    return {"ok": interrupt("批准？")}
+
+
+builder = StateGraph(State)
+builder.add_node(review)
+builder.add_edge(START, "review")
+builder.add_edge("review", END)
+graph = builder.compile(checkpointer=InMemorySaver())
+config = {"configurable": {"thread_id": "s"}}
+
+for chunk in graph.stream({"ok": False}, config, stream_mode="updates"):
+    print(chunk)
+# {'__interrupt__': (Interrupt(value='批准？', ...),)}
+
+for chunk in graph.stream(Command(resume=True), config, stream_mode="updates"):
+    print(chunk)
+# {'review': {'ok': True}}
+```
+
+## stream_events 实验接口
+
+使用支持 v3 事件协议的 LangGraph 版本时，可分别读取 `values`、`messages`、`subgraphs` 和最终的 `output`。`text_graph` 来自第一节，`graph` 和 `config` 沿用上一节的审核示例。
+
+```py title="stream_events.py"
+stream = text_graph.stream_events({"text": ""}, version="v3")
+
+for snapshot in stream.values:   # 每一步的完整状态
+    print(snapshot)
+
+print(stream.output)             # 最终输出
+
+# 遇到中断时：
+config = {"configurable": {"thread_id": "events-demo"}}
+stream = graph.stream_events({"ok": False}, config, version="v3")
+for _ in stream.values:
+    pass
+print(stream.interrupted)        # True
+print(stream.interrupts)         # [Interrupt(...)]
+
+# 恢复：
+stream = graph.stream_events(Command(resume=True), config, version="v3")
+print(stream.output)
+```

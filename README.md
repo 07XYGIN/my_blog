@@ -15,7 +15,7 @@ Gin 的个人技术博客。文章内容来自 `docs/` 目录下的 MDX 文件�
 ## 核心能力
 
 - 全文搜索：顶部搜索按钮或 `Ctrl + K`，可搜索标题、正文、标签和文章摘要。
-- 代码片段：`/snippets` 读取 `docs/code/`。
+- 笔记和速查都支持按技术领域、内容类型组合筛选。速查支持搜索正文、复制命令和查看步骤或 API 摘要。
 - MDX 增强：支持表格、LaTeX、Mermaid、Callout、Tabs、文件树、步骤块和折叠内容。
 - 静态部署：支持 Vercel 与 CloudBase，推送 `main` 后自动触发部署流程。
 
@@ -47,15 +47,27 @@ pnpm resume:pdf
 
 导出无需启动开发服务器。中文排版依赖运行环境中的中文字体，例如 Microsoft YaHei 或 Noto Sans CJK SC。
 
-## 添加文章
+## 选择笔记或速查
 
-在 `docs/` 或任意子目录中新建 `.mdx` 文件，并填写 frontmatter：
+写给第一次学习、需要理解前后文的读者时，放入笔记。写给已经知道要做什么、只差具体写法或操作步骤的读者时，放入速查。
+
+| 入口 | 内容类型 | 示例 |
+| --- | --- | --- |
+| 笔记 | 教程、知识笔记、原理解析、复盘、踩坑 | 从向量相似度讲到如何搭建向量数据库 |
+| 速查 | 常用命令、代码片段、操作教程、API 参考 | 用 pgvector 建表、写入和查询 |
+
+同一个主题可以在两个入口出现。完整教程保留在笔记里，能单独复用的部分写成速查，用关联字段连接两者。
+
+## 添加笔记
+
+在 `docs/` 下新建 `.mdx` 文件，避开速查专用的 `docs/code/` 目录。文件头示例如下。
 
 ```mdx
 ---
 title: '文章标题'
 description: '文章描述'
 category: '前端'
+type: '教程'
 tags: 'React,Next.js'
 date: '2026-08-11'
 readTime: '8 分钟'
@@ -63,7 +75,7 @@ author: 'Gin'
 ---
 ```
 
-文件名会生成文章 slug。首页分类、文章详情、目录和相邻文章会自动生成。
+文件名会生成文章 slug。`category` 只填写技术领域，如 Agent、Python、前端。`type` 从笔记的五种类型中选择一个。`tags` 可以填写多个具体主题，用英文逗号分隔。读者可以组合筛选，例如 `/blog?category=Agent&type=复盘`。
 
 文章和速查默认公开，也可以在 frontmatter 中明确设置可见性。
 
@@ -73,20 +85,29 @@ IS_SHOW: TRUE
 
 也兼容在正文第一行使用 `IS_SHOW = TRUE`。将值改为 `FALSE` 可隐藏草稿。隐藏的内容不会出现在列表、搜索、统计、RSS 或项目关联中，也不能通过详情页访问。
 
-## 添加代码片段
+## 添加速查
 
-在 `docs/code/` 下新建 `.mdx` 文件：
+在 `docs/code/` 下按技术领域新建文件。例如 `docs/code/python/logging.mdx` 对应 `/snippets/python/logging`，领域默认从目录推断，也可用 `category` 指定。列表预览由 `type` 决定，详情页始终展示正文和目录。
 
-文件可以按任务放进子目录，例如 `docs/code/python/logging.mdx` 对应详情页 `/snippets/python/logging`。列表按 Python、数据库、Git 等技术主题分组，支持搜索、语言和主题筛选，只预览首个代码块；详情页展示全文和目录。每次新增条目后，构建会自动生成静态详情页，全站搜索也会收录内容。分组默认根据目录判断，也可用可选的 `category` 字段指定；首页笔记按文章分类集中展示。
+| 类型 | 列表预览 | 写作建议 |
+| --- | --- | --- |
+| 常用命令、代码片段 | 首个非 Mermaid 代码块，可直接复制 | 把必要的运行前提写在开头，补充调用方式与适用范围 |
+| 操作教程 | 按顺序排列的操作步骤 | 在 `preview` 中用竖线分隔步骤，如 `'创建项目 | 同步依赖 | 运行脚本'` |
+| API 参考 | 方法名和用途 | 在 `preview` 中用空格分隔名称与用途，竖线分隔条目，如 `'os.getcwd() 获取工作目录 | os.listdir() 列出目录内容'` |
+
+用 `relatedPosts` 填写相关笔记的文件名，不含目录和扩展名，多个值用英文逗号分隔。例如 pgvector 速查填写 `relatedPosts: 'agent_02,agent_03,langgraph'` 后，三篇笔记也会显示这条速查。关联只展示公开内容。
+
+如果速查有明确的来源，可以保留 `originTitle` 和 `originHref`。站内笔记的来源链接会自动建立反向关联，保留章节锚点，无需重复填写 `relatedPosts`。外部资料链接仅在速查详情页显示。
 
 ````mdx
 ---
 title: 'FastAPI JWT 生成'
 description: '登录成功后生成 access token 的基础写法。'
+type: '代码片段'
 language: 'python'
 tags: 'FastAPI,JWT,Auth'
 date: '2026-08-11'
-originTitle: 'FastAPI：异步数据库与 JWT 登录'
+originTitle: 'FastAPI'
 originHref: '/blog/fastapi'
 ---
 
@@ -99,8 +120,6 @@ def create_access_token(data: dict):
 ````
 
 ## MDX 组件与语法
-
-速查的 `originTitle`、`originHref` 是可选来源字段，填写时应指向已公开的笔记或章节。详情目录从正文标题自动生成；条目正文建议先放最常用的完整代码，再说明依赖、调用方式和使用边界。
 
 文章可以直接使用下面的组件，无需在 MDX 中导入。组件列表由 `src/components/mdx/mdx-blocks.tsx` 维护。
 
@@ -214,7 +233,16 @@ graph TD
 
 `type` 支持 `note`、`tip`、`warning`、`danger`、`interview`。
 
-### 代码块
+### 行内代码与代码块
+
+段落、列表和表格里的命令或变量名用一对反引号包裹。内容本身带反引号时，两侧各用两个反引号。
+
+~~~mdx
+执行 `pnpm build` 生成生产构建。
+MySQL 可以用 ``SELECT `name` FROM users`` 引用列名。
+~~~
+
+多行代码使用独占一行的三个反引号或三个波浪号围起来，起始行可指定语言和文件名。
 
 ````mdx
 ```ts title="useCounter.ts" showLineNumbers {2}
@@ -225,7 +253,7 @@ const next = count + 1
 
 支持文件名、复制按钮、行号、指定行高亮和 Shiki 语法高亮。
 
-工具栏的展开按钮使用 shadcn Dialog 展示完整代码，支持换行、复制与关闭；文章、速查预览和详情页共用这一实现。
+文章和速查详情页的工具栏使用 shadcn Dialog 展示完整代码，支持换行、复制与关闭。速查列表中的代码预览可以直接复制。
 
 ### Tabs
 
@@ -321,7 +349,7 @@ pnpm build
 pnpm build:static
 ```
 
-内容校验会解析全部 MDX，检查公开文章、速查来源、目录锚点和项目关联。已安装 Python 时还会解析 Python 代码块；未安装时该项明确跳过，不会连接数据库或调用模型。
+内容校验会解析全部 MDX，检查公开内容的领域与类型、速查摘要、来源、目录锚点、笔记与速查的关联和项目关联。已安装 Python 时还会解析 Python 代码块，未安装时跳过该项。校验不会连接数据库或调用模型。
 
 ## 部署
 

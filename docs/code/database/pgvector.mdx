@@ -1,13 +1,19 @@
 ---
-title: 'pgvector：建表、写入与相似度查询'
-description: '用三维演示向量完成 PostgreSQL 相似度查询，区分精确搜索、距离运算符与 HNSW 索引。'
+title: 'pgvector 建表、写入与相似度查询'
+description: '用余弦距离查询最近的两条向量，并配置匹配的 HNSW 索引。'
 language: 'sql'
 tags: 'PostgreSQL,pgvector,向量检索'
 date: '2026-07-08'
-originTitle: 'MySQL 与 PostgreSQL：常用语法差异'
+originTitle: 'MySQL 与 PostgreSQL 常用语法对照'
 originHref: '/blog/mysql-postgresql#延伸速查'
+type: '代码片段'
+relatedPosts: 'agent_02,agent_03,langgraph-rag'
 IS_SHOW: TRUE
 ---
+
+## 建表与查询
+
+环境为 PostgreSQL 13+，服务器需已安装 pgvector。`CREATE EXTENSION` 在当前数据库中启用扩展。
 
 ```sql title="vector_demo.sql" showLineNumbers
 CREATE EXTENSION IF NOT EXISTS vector;
@@ -31,29 +37,21 @@ ORDER BY embedding <=> '[1, 0, 0]'::vector
 LIMIT 2;
 ```
 
-## 安装前提与维度
+查询按距离升序返回示例 A、B。`VECTOR(3)` 表示三维向量，实际列维度需匹配模型输出。文档与查询使用同一向量空间，应用写入时使用参数化 SQL。
 
-示例使用 PostgreSQL 13+，扩展需先安装在数据库服务器上；可选用已包含 pgvector 的服务或镜像，再由有权限的账号执行 `CREATE EXTENSION`。它只为当前数据库启用扩展，不会下载缺失的服务器文件。可以通过 `SELECT extversion FROM pg_extension WHERE extname = 'vector';` 查看启用版本。
+## 距离运算符
 
-通过同一个 embedding 模型和同一套配置生成文档向量与查询向量，将 `VECTOR(3)` 改为模型的输出维度。维度由模型与参数确定。
-
-Python 等应用通过驱动传参写入向量，不要把用户输入直接拼成 SQL。模型更新时也要区分向量空间，即使维度相同，来自不同模型的向量也不能直接比较。
-
-## 距离与查询方向
-
-| 运算符 | 含义 | 检索时的排序 |
+| 运算符 | 含义 | HNSW 运算符类 |
 | --- | --- | --- |
-| `<->` | L2 欧氏距离 | 升序，越小越近 |
-| `<=>` | 余弦距离 | 升序，越小越近 |
-| `<#>` | 负内积 | 升序，相当于内积越大越前 |
+| `<->` | 欧氏距离 | `vector_l2_ops` |
+| `<=>` | 余弦距离 | `vector_cosine_ops` |
+| `<#>` | 负内积 | `vector_ip_ops` |
 
-如果需要展示余弦相似度，可以计算 `1 - (embedding <=> query_vector)`；排序仍保留距离运算符的升序形式以匹配索引。余弦相似度的数学范围为 -1 到 1，不能无条件当成 0 到 1 的概率。
+三种距离均按升序查询。余弦相似度为 `1 - (embedding <=> query_vector)`，取值范围为 −1 到 1。零向量没有有效的余弦方向。
 
-小表不建向量索引即可执行精确搜索。余弦查询不要写入零向量：零向量没有定义良好的余弦方向，也不会被余弦 HNSW 索引收录。
+## HNSW 索引
 
-## HNSW 索引与使用边界
-
-数据量较大时，可以在已有表上建立与距离运算符匹配的近似索引。HNSW 需要 pgvector 0.5.0+：
+pgvector 0.5.0+ 支持 HNSW。按索引对应的距离表达式升序排列，并指定 `LIMIT`。
 
 ```sql title="cosine_index.sql"
 CREATE INDEX idx_vector_demo_embedding_cosine
@@ -67,8 +65,4 @@ ORDER BY embedding <=> '[1, 0, 0]'::vector
 LIMIT 2;
 ```
 
-`vector_cosine_ops` 对应 `<=>`；L2 使用 `vector_l2_ops`，内积使用 `vector_ip_ops`。需要按索引支持的距离表达式排序并带 `LIMIT`，优化器才有机会选择近邻索引。三行演示表很小，执行计划选择顺序扫描很正常。
-
-HNSW 是近似搜索，结果和精确搜索可能不同，并会增加建索引时间与内存占用。带元数据过滤时还需要检查召回数量和执行计划。标准 `vector` 类型的 HNSW 索引支持最多 2,000 维，不能认为所有 embedding 输出都能直接建立这个索引；高维数据应结合扩展版本研究 `halfvec` 等方案并评估精度。
-
-真实检索还需要分段策略、模型一致性和效果评估。这段 SQL 只覆盖向量存储与近邻查询，不包含生成 embedding 或完整 RAG 流程。
+小表可以直接精确搜索。HNSW 使用近似搜索，会占用额外内存。带过滤条件时应核对返回数量和执行计划。`vector` 类型的 HNSW 索引最多支持 2,000 维，更高维度可按扩展版本评估 `halfvec`。

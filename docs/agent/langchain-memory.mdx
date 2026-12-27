@@ -1,0 +1,228 @@
+---
+title: 'LangChain 会话历史与长期记忆'
+description: '按 session_id 保存消息，裁剪或压缩历史，按用户命名空间检索长期记忆。'
+category: 'Agent'
+tags: 'LangChain,Memory,Store,对话历史'
+date: '2026-08-10'
+readTime: '9 分钟'
+author: 'Gin'
+type: '知识笔记'
+IS_SHOW: TRUE
+---
+
+同一会话的消息按 `session_id` 组织。需要跨会话复用的事实和偏好，单独按 `user_id` 写入 Store。
+
+| 对比项 | 短期记忆 | 长期记忆 |
+| --- | --- | --- |
+| 范围 | 单个会话 | 跨会话、跨设备 |
+| 保存的内容 | 完整的对话消息 | 提炼后的事实、偏好 |
+| 标识 | `session_id` | `user_id` 加 namespace |
+| 增长问题 | 历史过长，用裁剪或摘要解决 | 条目过多，用语义检索解决 |
+| 写入时机 | 每轮对话自动追加 | 需要自己决定何时提取、存什么 |
+
+示例复用 [模型配置](/blog/langchain#安装与配置) 中的 `llm.py`。内存字典与 `InMemoryStore` 都会在进程退出后丢失数据。
+
+## 按会话保存消息
+
+`RunnableLambda` 通过名为 `config` 的参数传入调用配置。每次请求追加用户消息，模型返回后再追加回复。
+
+```py title="memory_short.py"
+from llm import model
+
+from collections import defaultdict
+from langchain.messages import SystemMessage, HumanMessage, AIMessage
+from langchain_core.messages import BaseMessage
+from langchain_core.runnables import RunnableConfig, RunnableLambda
+
+SYSTEM = SystemMessage("你是一个简洁的技术助手")
+histories: dict[str, list[BaseMessage]] = defaultdict(list)
+
+
+def chat(text: str, config: RunnableConfig) -> str:
+    session_id = config["configurable"]["session_id"]
+    history = histories[session_id]
+
+    history.append(HumanMessage(text))
+    reply = model.invoke([SYSTEM, *history])
+    history.append(AIMessage(reply.text))  # 仅保留回复文本
+    return reply.text
+
+
+chat_with_memory = RunnableLambda(chat)
+
+u1 = {"configurable": {"session_id": "u1"}}
+u2 = {"configurable": {"session_id": "u2"}}
+
+chat_with_memory.invoke("我叫小明", config=u1)
+print(chat_with_memory.invoke("我叫什么名字？", config=u1))  # 小明
+print(chat_with_memory.invoke("我叫什么名字？", config=u2))  # u2 的会话没有姓名记录
+```
+
+也可使用 `RunnableWithMessageHistory` 管理历史读写。以下两个片段沿用本节的 `histories` 和消息类型。
+
+## 控制上下文长度
+
+| 策略 | 优点 | 缺点 |
+| --- | --- | --- |
+| 裁剪 | 实现简单，没有额外模型调用 | 早期信息直接丢失 |
+| 摘要 | 保留早期要点 | 多一次模型调用，摘要可能遗漏细节 |
+
+### 只发送最近的消息
+
+```py title="memory_trim.py"
+from langchain_core.messages import trim_messages
+
+def window(history: list[BaseMessage]) -> list[BaseMessage]:
+    return trim_messages(
+        history,
+        strategy="last",    # 保留最近的消息
+        token_counter=len,  # 按"消息条数"计数
+        max_tokens=10,      # 最多保留 10 条
+        start_on="human",   # 裁剪后的第一条必须是用户消息，避免历史不合法
+    )
+
+# 在 chat 里改成：
+# reply = model.invoke([SYSTEM, *window(history)])
+```
+
+`token_counter=len` 按消息条数计数，最多发送 10 条，完整历史仍保留。按估算的 token 数裁剪时，可使用 `langchain_core.messages.utils.count_tokens_approximately`。
+
+### 压缩早期消息
+
+下例替换原来的 `chat` 函数。历史超过 12 条后，将较早的消息合并到摘要中，保留最近 4 条原文。
+
+```py title="memory_summary.py"
+from langchain_core.messages import get_buffer_string
+
+summaries: dict[str, str] = {}
+
+
+def compress(session_id: str, keep: int = 4, threshold: int = 12) -> None:
+    history = histories[session_id]
+    if len(history) <= threshold:
+        return
+
+    old, recent = history[:-keep], history[-keep:]
+    result = model.invoke([
+        SystemMessage("把对话压缩成不超过 150 字的要点，保留人名、偏好和未完成的事项。"),
+        HumanMessage(
+            f"已有摘要：{summaries.get(session_id, '无')}\n\n"
+            f"新增对话：\n{get_buffer_string(old)}"
+        ),
+    ])
+    summaries[session_id] = result.text
+    histories[session_id] = recent
+
+
+def chat(text: str, config: RunnableConfig) -> str:
+    session_id = config["configurable"]["session_id"]
+    history = histories[session_id]
+    history.append(HumanMessage(text))
+
+    system_text = "你是一个简洁的技术助手"
+    if session_id in summaries:
+        system_text += f"\n\n此前对话摘要：{summaries[session_id]}"
+
+    reply = model.invoke([SystemMessage(system_text), *history])
+    history.append(AIMessage(reply.text))
+
+    compress(session_id)  # 每轮结束后检查是否需要压缩
+    return reply.text
+
+chat_with_memory = RunnableLambda(chat)
+```
+
+## Store 读写
+
+`namespace` 是元组，`key` 标识命名空间内的单条记录。例如 `("user_123", "facts")` 存放指定用户的事实。
+
+```py title="store_basic.py"
+from langgraph.store.memory import InMemoryStore
+
+store = InMemoryStore()
+
+namespace = ("user_123", "facts")
+store.put(namespace, "fact-1", {"text": "喜欢用 Java 写后端"})
+
+item = store.get(namespace, "fact-1")
+print(item.value)  # {'text': '喜欢用 Java 写后端'}
+
+for it in store.search(namespace, limit=10):
+    print(it.key, it.value)
+```
+
+## 在对话中使用长期记忆
+
+先按用户读取事实，将检索结果作为上下文提交给模型。回复后从当前输入中提取新事实，再写入相同的命名空间。
+
+```py title="memory_long.py"
+from llm import model
+
+import uuid
+from pydantic import BaseModel, Field
+from langchain.messages import SystemMessage, HumanMessage
+from langgraph.store.memory import InMemoryStore
+
+store = InMemoryStore()
+
+
+class Facts(BaseModel):
+    """从用户发言中提取的、值得长期记住的信息"""
+
+    facts: list[str] = Field(description="关于用户的稳定事实或偏好，没有则返回空列表")
+
+
+extractor = model.with_structured_output(Facts)
+
+
+def remember(user_id: str, user_text: str) -> None:
+    result = extractor.invoke([
+        SystemMessage("只提取用户明确说出的、长期有效的个人事实或偏好，不要推测。"),
+        HumanMessage(user_text),
+    ])
+    for fact in result.facts:
+        store.put((user_id, "facts"), str(uuid.uuid4()), {"text": fact})
+
+
+def recall(user_id: str) -> list[str]:
+    items = store.search((user_id, "facts"), limit=20)
+    return [item.value["text"] for item in items]
+
+
+def chat_long(user_id: str, text: str) -> str:
+    memories = recall(user_id)
+
+    system_text = "你是一个简洁的助手。"
+    if memories:
+        system_text += "\n已知的用户信息：\n" + "\n".join(f"- {m}" for m in memories)
+
+    reply = model.invoke([SystemMessage(system_text), HumanMessage(text)])
+    remember(user_id, text)  # 回答之后再写入，下一轮才会读到
+    return reply.text
+
+
+chat_long("user_123", "我是做前端的，最近在转学 Java 后端")
+print(chat_long("user_123", "给我推荐一个学习路线"))  # 回答会参考上一句的信息
+```
+
+## 按语义检索
+
+新建带向量索引的 Store 后，需要重新写入记录。`dims` 应与嵌入模型的输出维度一致。
+
+```py title="store_semantic.py"
+from langgraph.store.memory import InMemoryStore
+
+from langchain_openai import OpenAIEmbeddings
+
+store = InMemoryStore(
+    index={
+        "embed": OpenAIEmbeddings(model="text-embedding-3-small"),
+        "dims": 1536,
+    }
+)
+
+store.put(("user_123", "facts"), "fact-1", {"text": "正在学习 Java 后端"})
+items = store.search(("user_123", "facts"), query="他想学什么技术", limit=3)
+```
+
+数据库持久化配置见 [LangGraph 检查点与长期记忆](/blog/langgraph-memory)。

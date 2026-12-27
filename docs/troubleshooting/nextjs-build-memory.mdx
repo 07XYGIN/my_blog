@@ -1,29 +1,30 @@
 ---
-title: 'Next.js 构建内存不足：诊断与验证'
-description: '区分 V8 堆上限与系统内存不足，记录构建环境、采集 profile，并验证依赖和预渲染带来的开销。'
-category: '踩坑'
+title: 'Next.js 构建内存不足的排查方法'
+description: '通过错误日志区分 V8 堆上限和容器内存不足，记录进程树峰值并按构建阶段定位内存开销。'
+category: '前端'
 tags: 'Next.js,OOM,构建,排查'
 date: '2026-10-08'
-readTime: '7 分钟'
+readTime: '5 分钟'
 author: 'Gin'
+type: '踩坑'
 IS_SHOW: TRUE
 ---
 
-构建失败时，先从日志判断是谁终止了进程，再决定是否调整 Node 堆上限。这份指南以本项目的 Next.js 16.3 / Node.js 22 为参考，命令需要结合实际版本的 `next build --help` 使用。
+`Reached heap limit` 表示某个 V8 进程达到了堆上限。容器报告 `OOMKilled` 时，需要核对整个构建任务占用的内存。仅有退出码 137 时，还需要系统日志确认终止原因。
 
-## 区分两种内存问题
+## 从构建日志判断原因
 
-| 现象 | 可以得出的结论 | 接下来检查 |
+| 现象 | 含义 | 检查项 |
 | --- | --- | --- |
 | `JavaScript heap out of memory`、`Reached heap limit` | 某个 V8 进程达到堆上限 | 堆上限、保留对象、具体构建阶段 |
 | 进程被杀，Linux 日志出现 OOM killer 或容器 `OOMKilled` | 操作系统/容器内存不足 | 内存限额、进程总 RSS、并行 worker |
 | 只有退出码 137 或 `Killed` | 进程收到了强制终止信号，原因尚未确认 | CI、容器与系统日志，不能仅凭退出码判断 |
 
-V8 堆只是进程内存的一部分。原生模块、缓冲区、线程和子进程也会消耗内存；把堆上限设成容器全部可用内存，可能使进程更容易被系统终止。
+V8 堆只占进程内存的一部分。缓冲区、原生模块和其他 worker 也会使用内存。将单进程堆上限提高到容器总内存，可能导致系统提前终止构建。
 
-## 建立可复现的环境记录
+## 固定复现条件
 
-在项目根目录收集版本与配置，使用相同锁文件安装依赖：
+项目环境为 Next.js 16.3 和 Node.js 22。在项目根目录记录版本、当前堆上限和构建输出。
 
 ```bash title="环境与构建命令"
 node --version
@@ -35,19 +36,21 @@ pnpm install --frozen-lockfile
 pnpm build
 ```
 
-记录提交号、操作系统、机器/容器内存、构建命令、bundler、失败阶段和完整错误。普通 `build` 与本项目的 `build:static` 环境不同，应分别记录。冷缓存和热缓存的结果也应分开比较。
+同时记录提交号、操作系统、容器内存上限、打包器和失败阶段。`pnpm build` 与 `pnpm build:static` 分别记录。比较两次运行时保持缓存条件一致。
 
-可以用任务管理器、CI 监控或系统工具记录峰值 RSS；如果构建会启动多个 worker，要观察整个进程树。不要把“某个 Node 进程的堆使用量”写成整次构建的内存峰值。
+观察峰值内存时，容器可以读取任务级监控数据，本机可查看整个构建进程树。单个 Node 进程的堆用量无法代表全部 worker 的内存占用。
 
 ## 临时调整 V8 堆上限
 
-下面的 4096 是 MiB，按实际机器余量选择。POSIX shell 可只给单次命令设置环境变量：
+已确认堆上限不足且系统仍有可用内存时，可用 `--max-old-space-size` 复测。下例将老生代堆上限设为 4096 MiB。若 `NODE_OPTIONS` 已有同名选项，先合并配置。
+
+### POSIX shell
 
 ```bash
 NODE_OPTIONS=--max-old-space-size=4096 pnpm build # 为当前命令设置 4 GiB 老生代堆上限
 ```
 
-PowerShell 使用环境变量，并在结束后恢复原值：
+### PowerShell
 
 ```powershell
 $previousNodeOptions = $env:NODE_OPTIONS # 记录原值，finally 恢复，避免影响后续命令
@@ -59,47 +62,49 @@ try {
 }
 ```
 
-如果原值已有同名选项，应先检查并合并配置，避免重复。提高上限后构建成功，只能说明这次构建受益于更多堆空间，不能据此确定是依赖太大、泄漏还是代码错误。
+若修改后构建成功，可以确认本次运行受益于更大的堆空间。具体哪些对象占用内存仍需采样。
 
-## 定位内存消耗来源
-
-先确认命令支持的选项：
+## 采集内存数据
 
 ```bash
 pnpm exec next build --help # 以当前安装版本的帮助信息确认可用诊断参数
 ```
 
-Next.js 的内存指南提供 `--experimental-debug-memory-usage`，会输出堆和 GC 信息，接近上限时采集快照；它与 Webpack build worker 存在兼容限制，使用前检查当前版本文档。另一种采样方式是让 Node 记录主构建进程的堆 profile：
+当前版本支持 `--experimental-debug-memory-usage` 时，可用以下命令持续观察堆用量和垃圾回收。接近上限时会自动采集堆快照。此模式与 Webpack build worker 不兼容。
+
+~~~bash
+pnpm exec next build --experimental-debug-memory-usage
+~~~
+
+单独采样 Node 主构建进程可使用 `--heap-prof`。
 
 ```bash
 node --heap-prof node_modules/next/dist/bin/next build # 退出时生成 .heapprofile 文件
 ```
 
-构建退出后可将生成的 `.heapprofile` 载入 Chrome DevTools 的 Memory 面板。子进程的内存未必包含在主进程 profile 中；主进程没有异常增长时，继续检查 worker 和系统层监控。快照与 profile 可能包含业务数据，分享前先检查内容。
+将生成的 `.heapprofile` 载入 Chrome DevTools 的 Memory 面板。如果主进程没有明显增长，继续检查子进程和系统监控。快照和采样文件可能包含业务数据，分享前需要检查内容。
+
+## 按构建阶段定位
 
 | 失败阶段 | 优先检查 |
 | --- | --- |
 | 编译 | 大型依赖、重复包、插件、source map 与 bundler 配置 |
-| 类型检查 | 类型规模、生成文件范围、类型依赖；单独运行检查定位 |
+| 类型检查 | 类型规模、生成文件范围、类型依赖，可单独运行类型检查 |
 | 静态生成/预渲染 | 页面数量、并发任务、读入的数据量、MDX/图片处理与缓存 |
 
-`ANALYZE=true` 本身没有开启分析的通用能力，只有项目配置了读取该变量的分析插件才有效。bundle 报告解释产物大小，堆 profile 解释运行时对象保留，两者需要结合实际证据判断。
+`ANALYZE=true` 只有在项目配置了读取该变量的分析插件时才会生效。产物分析可定位体积较大的依赖，内存采样可定位构建时的对象分配。
 
-## 验证一项改动是否有效
+客户端按需加载会影响首屏脚本体积，打包器仍需处理该模块。App Router 的 `dynamic(..., { ssr: false })` 需要放在客户端组件中。调整渲染方式后，仍需重新测量构建峰值。
 
-一次只改变一个因素，使用同一环境重新构建。依赖裁剪、减少重复数据处理或降低并行任务量，都应有对应的峰值内存与耗时记录。
+## 验证改动
 
-客户端组件按需加载可以改善首屏 JS，但不保证减少构建内存：bundler 仍需处理该模块。App Router 中使用 `dynamic(..., { ssr: false })` 时，必须放在 Client Component 中，也不应仅为绕过 OOM 就禁用必要的服务端渲染。
+每次只改变一个因素，例如减少重复读取 MDX、调整静态生成并发数或移除重复依赖。用同一命令重新构建，记录峰值内存、耗时和退出状态。
 
-建议保留这样的记录表，并填写实际测量值：
+| 对照项 | 提交与变更 | 缓存条件 | 构建命令 | 峰值 RSS | 耗时 | 退出状态 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 基线 | — | 冷缓存 | `pnpm build` | — | — | — |
+| 单项改动 | — | 冷缓存 | `pnpm build` | — | — | — |
 
-| 提交/变更 | 环境与缓存条件 | 命令 | 峰值 RSS | 耗时 | 结果 |
-| --- | --- | --- | --- | --- | --- |
-| 基线 | 实测填写 | `pnpm build` | 实测填写 | 实测填写 | 实测填写 |
-| 单项改动 | 与基线一致 | `pnpm build` | 实测填写 | 实测填写 | 实测填写 |
+## 参考资料
 
-## 参考
-
-- [Next.js Memory Usage](https://nextjs.org/docs/app/guides/memory-usage)
-- [Next.js Lazy Loading](https://nextjs.org/docs/app/guides/lazy-loading)
-- [Node.js CLI：max-old-space-size](https://nodejs.org/api/cli.html#--max-old-space-sizesize-in-mib)
+[Next.js 内存使用](https://nextjs.org/docs/app/guides/memory-usage) · [Next.js 延迟加载](https://nextjs.org/docs/app/guides/lazy-loading) · [Node.js 堆上限选项](https://nodejs.org/api/cli.html#--max-old-space-sizesize-in-mib)

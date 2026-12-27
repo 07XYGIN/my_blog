@@ -1,22 +1,31 @@
 ---
-title: '组织模块并正确导入'
-description: '区分整个模块、单个成员、绝对导入和包内相对导入，并选择正确启动方式。'
+title: 'Python 模块导入与包内启动'
+description: '对照同目录导入、绝对导入和相对导入，使用 python -m 启动包内模块。'
 language: 'python'
 tags: 'Python,模块化,导入'
 date: '2026-08-10'
+type: '操作教程'
+preview: '组织模块 | 选择导入方式 | 从项目根目录启动'
+relatedPosts: 'aura-agent-state-workflow'
 IS_SHOW: TRUE
 ---
 
+## 导入模块与成员
+
 ```python title="imports_demo.py" showLineNumbers
+import datetime as dt
+import json
+from pathlib import Path
+
 data = {"date": dt.date.today().isoformat(), "file": Path("notes.json").name} # name 只取文件名
 print(json.dumps(data, ensure_ascii=False))
 ```
 
+`import json` 导入模块，`as dt` 设置别名，`from pathlib import Path` 导入指定成员。脚本命名需避开 `json.py`、`typing.py` 等同名模块。
+
 ## 同目录导入
 
-适用 Python 3.10+，这一页不需要第三方依赖。`import json` 导入整个模块，`from pathlib import Path` 导入一个成员，`as` 为名称提供别名。
-
-自己定义的模块也遵循同样的规则。将下面两个文件放在同一目录，在该目录执行 `python main.py`。
+将两个文件保存到同一目录，执行 `python main.py`，输出 `3`。
 
 ```python title="a.py" showLineNumbers
 def add(a: int, b: int) -> int:
@@ -24,14 +33,12 @@ def add(a: int, b: int) -> int:
 ```
 
 ```python title="main.py" showLineNumbers
+from a import add
+
 print(add(1, 2)) # 调用同目录 a.py 中的函数，结果为 3
 ```
 
-不要把自己的文件命名为 `json.py`、`typing.py` 等标准库或依赖模块名，否则可能遮蔽本来要导入的模块。
-
-## 包内导入与模块启动
-
-以下结构把文件作为 `src` 包组织。两个 `__init__.py` 可以为空，项目根目录位于 `src` 的上一级。
+## 包内相对导入
 
 ```text title="项目结构" showLineNumbers
 project/
@@ -44,19 +51,29 @@ project/
       main.py
 ```
 
+两个 `__init__.py` 文件可留空。相对导入的 `.` 指当前包，`..` 指上一级包。
+
 ```python title="src/mysql/config.py" showLineNumbers
 database = "mysql://localhost:3306" # 配置模块统一保存连接地址
 ```
 
 ```python title="src/mysql/main.py" showLineNumbers
+from . import config
+
 def connect_to_db() -> str:
     return config.database # 从同包配置模块读取
 ```
 
 ```python title="src/a.py" showLineNumbers
+from .mysql.main import connect_to_db
+
 print(connect_to_db()) # 在项目根目录以 python -m src.a 启动
 ```
 
-在项目根目录运行 `python -m src.a`。`.` 表示当前包，`..` 表示上一级包；相对导入需要已知包上下文，直接执行 `python src/a.py` 会失败。
+## 从项目根目录启动
 
-项目根目录作为导入起点时，也能使用绝对导入 `from src.mysql.main import connect_to_db`，或 `import src.mysql.config as config`。同一个文件从“直接执行”改成“作为包导入”时，内部的 `import config` 通常也应改为包内相对导入或完整包名。
+~~~bash
+python -m src.a
+~~~
+
+输出 `mysql://localhost:3306`。直接执行 `python src/a.py` 会丢失相对导入所需的包上下文。以项目根目录为导入起点时，也可使用绝对导入 `from src.mysql.main import connect_to_db`。

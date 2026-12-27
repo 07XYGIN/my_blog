@@ -1,13 +1,17 @@
 ---
-title: '用 Pydantic 校验输入数据'
-description: '建立运行时数据模型，用 Field 和字段校验器约束输入，并通过 SecretStr 隐藏敏感字段。'
+title: 'Pydantic 输入校验与模型导出'
+description: '使用 Field、field_validator 和 SecretStr 校验用户输入，控制导出字段。'
 language: 'python'
 tags: 'Python,Pydantic,数据校验'
 date: '2026-08-10'
+type: '代码片段'
+relatedPosts: 'fastapi,langchain-prompts'
 IS_SHOW: TRUE
 ---
 
 ```python title="pydantic_validation.py" showLineNumbers
+from pydantic import BaseModel, EmailStr, Field, SecretStr, field_validator
+
 class User(BaseModel):
     username: str = Field(min_length=2, max_length=20, description="用户名")
     email: EmailStr
@@ -31,21 +35,17 @@ print(user.age)
 print(user.model_dump_json())
 ```
 
-## 依赖与模型行为
+## 安装与解析
 
-适用 Python 3.10+、Pydantic v2。
+Python 3.10+，Pydantic 2。`EmailStr` 依赖 `email-validator`，可通过 `email` 扩展安装。
 
 ```powershell title="安装 Pydantic 与邮箱校验依赖" showLineNumbers
 uv add "pydantic[email]>=2,<3"
 ```
 
-`EmailStr` 需要 `email-validator`，上面的 extra 会一起安装。它校验邮箱地址格式，不会证明邮箱存在或归当前用户所有。
+`User.model_validate` 在运行时校验输入，将 `"25"` 解析为整数 `25`。使用 `Field(strict=True)` 可限制自动转换。输入无效时抛出 `ValidationError`。
 
-`BaseModel` 是运行时参与工作的 Python 类：创建实例时校验和解析输入，也能导出数据。它与 TypeScript 的 `interface` 不等价，后者主要用于静态检查，不负责运行时校验。
-
-Pydantic 默认会在允许时转换类型，例如示例中的 `"25"` 被转换为整数。需要拒绝这类转换时，可按字段使用 `Field(strict=True)` 或配置模型的严格模式。校验失败会抛出 `ValidationError`。
-
-## 字段约束与自定义规则
+## 字段约束
 
 | `Field` 参数 | 用途 |
 | --- | --- |
@@ -55,10 +55,14 @@ Pydantic 默认会在允许时转换类型，例如示例中的 `"25"` 被转换
 | `pattern` | 限制字符串匹配的正则表达式 |
 | `description` | 字段说明，可用于生成文档 |
 
-`field_validator` 处理字段的额外规则，成功时必须返回值；不满足规则时抛出 `ValueError`。上面的校验器默认在字段已完成基础解析后执行。
+`field_validator` 默认在字段解析后执行。校验通过时返回字段值，失败时抛出 `ValueError`。
 
-## 敏感字段与导出
+## 导出数据
 
-`SecretStr` 在显示和 JSON 序列化时通常输出 `**********`；确实需要原值时调用 `user.password.get_secret_value()`。它只是减少意外展示，不会加密内存中的值，也不能替代密码哈希。
+| 写法 | 返回内容 |
+| --- | --- |
+| `user.model_dump()` | Python 字典 |
+| `user.model_dump_json()` | JSON 字符串 |
+| `user.model_dump(exclude={"password"})` | 排除密码字段的字典 |
 
-`model_dump()` 返回 Python 数据，可能包含 `SecretStr` 等对象；`model_dump_json()` 返回 JSON 字符串。对外响应若不需要密码字段，应明确排除它，而不是把掩码当成业务字段返回。
+`SecretStr` 默认隐藏显示值，原值可通过 `get_secret_value()` 读取。对外响应应排除密码字段，存储密码仍需使用密码哈希。

@@ -1,33 +1,28 @@
 ---
-title: 'SQLAlchemy 异步 ORM 实践'
-description: '整理异步 PostgreSQL 连接、实体建模、会话依赖与 SQL 构建流程。'
+title: 'SQLAlchemy 异步会话与查询'
+description: '使用 asyncpg 连接 PostgreSQL，定义用户和配置的一对多关系，在 FastAPI 中按请求创建会话并读取查询结果。'
 category: 'Python'
 tags: 'SQLAlchemy,ORM,PostgreSQL'
 date: '2026-08-06'
-readTime: '13 分钟'
+readTime: '11 分钟'
 author: 'Gin'
+type: '知识笔记'
 IS_SHOW: TRUE
 ---
 
-## 安装
+异步引擎管理连接池，`async_sessionmaker` 创建会话。一个 Web 请求持有一个 `AsyncSession`，并发任务各自使用独立会话。应用退出时释放连接池。
 
-适用 Python 3.10+、SQLAlchemy 2.x 和 PostgreSQL。这里使用 `asyncpg`；[FastAPI 登录示例](/blog/fastapi) 选择的是 MySQL/`aiomysql`，会话模式类似，但连接串与数据库特有类型需要分别配置。
+## 依赖与环境变量
 
-```bash
-# asyncpg 是异步 PostgreSQL 驱动，与下面 postgresql+asyncpg 的连接串对应
-uv add "sqlalchemy[asyncio]>=2,<3" asyncpg
+示例使用 Python 3.10+、SQLAlchemy 2.x、asyncpg 和 PostgreSQL。以下文件相对于项目根目录，`db`、`models` 和 `api` 目录各包含一个空的 `__init__.py`。
 
-# 同步程序可另选 psycopg 驱动；Alembic 也支持异步模板，并非必须使用同步驱动
-# uv add psycopg2-binary
-```
-
-## PostgreSQL 连接
-
-连接部分分为四块：**引擎**、**会话工厂**、**声明式基类**、**依赖注入函数**。
-
-先提供环境配置，在包目录创建 `__init__.py`。密码只从环境读取，不写入文章或仓库。
+~~~bash
+uv add "sqlalchemy[asyncio]>=2,<3" asyncpg "fastapi[standard]"
+~~~
 
 ```python title="db/config.py" showLineNumbers
+import os
+
 HOST = os.environ.get("PGHOST", "127.0.0.1")
 PORT = int(os.environ.get("PGPORT", "5432")) # 环境变量是字符串，端口显式转成整数
 USER = os.environ["PGUSER"]
@@ -35,28 +30,34 @@ PASSWORD = os.environ["PGPASSWORD"]
 DB_NAME = os.environ["PGDATABASE"]
 ```
 
-### 创建异步引擎
+`PGUSER`、`PGPASSWORD`、`PGDATABASE` 为必填项。示例默认连接本机的 5432 端口。
+
+## 引擎与会话
+
+`URL.create` 分别接收用户名、密码和库名，密码中含有 `@` 或 `/` 时无需自行拼接 URL。
 
 ```python title="db/engine.py" showLineNumbers
-# URL.create 会自动处理密码中的特殊字符（@ : / 等），比手写 f-string 拼接更安全
+from sqlalchemy import URL
+from sqlalchemy.ext.asyncio import create_async_engine
+from db.config import HOST, PORT, USER, PASSWORD, DB_NAME
+
 PG_DATABASE_URL = URL.create(
     "postgresql+asyncpg",
     username=USER,
     password=PASSWORD,
     host=HOST,
     port=PORT,
-    database=DB_NAME,  # 库名使用单独的配置，不要和用户名混用
+    database=DB_NAME,
 )
 
-# create_async_engine 创建异步引擎实例
 engine = create_async_engine(PG_DATABASE_URL, pool_pre_ping=True)
 ```
 
-### 会话工厂与声明式基类
-
 ```python title="db/session.py" showLineNumbers
-# async_sessionmaker 异步会话工厂，用于创建数据库会话
-# AsyncSession 异步数据库会话类
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.orm import DeclarativeBase
+from db.engine import engine
+
 SessionLocal = async_sessionmaker(
     bind=engine,            # 绑定到之前创建的异步引擎
     class_=AsyncSession,    # 指定使用异步会话类
@@ -68,32 +69,39 @@ class Base(DeclarativeBase):
     pass
 ```
 
-`expire_on_commit` 的行为差异：
-
 | 取值 | 事务提交后 | 适用场景 |
 | --- | --- | --- |
-| `True`（默认） | 对象属性过期，下次访问通常需重新查库 | 同步代码中按需刷新属性；异步访问需显式处理 |
-| `False`（异步常用） | 已加载属性保持可用，可能已不是数据库最新值 | Web 接口返回对象、避免隐式 IO |
+| `True`（默认） | 对象属性过期，下次访问通常需重新查库 | 同步代码中按需刷新属性，异步访问需显式处理 |
+| `False`（异步常用） | 已加载属性保持可用，可能与数据库最新值不同 | Web 接口返回对象、避免隐式 IO |
 
-<Callout type="note" title="异步下不要依赖隐式懒加载">
-`AsyncSession` 中访问尚未加载的属性或关系，会因为触发隐式 IO 而抛出 `MissingGreenlet`。`expire_on_commit=False` 解决的是提交后属性过期的问题；关系字段需要在定义时用 `lazy="selectin"`，或在查询时用 `selectinload` / `joinedload` 主动加载。
-</Callout>
+`expire_on_commit=False` 只保留已加载的属性。读取未加载的关系可能触发隐式 I/O 并引发 `MissingGreenlet`。关系字段可在映射时设置 `lazy="selectin"`，或在查询时显式使用 `selectinload`、`joinedload`。
 
-属性不过期不代表严格一致；需要最新数据时显式 `await session.refresh(obj)`，并结合事务隔离级别决定可见性。每个请求或并发任务使用自己的 `AsyncSession`。
+需要重新加载对象时调用 `await session.refresh(obj)`，结果受当前事务隔离级别影响。
 
-### 依赖注入函数
+### 为每个请求提供会话
 
 ```python title="db/deps.py" showLineNumbers
+from collections.abc import AsyncGenerator
+from sqlalchemy.ext.asyncio import AsyncSession
+from db.session import SessionLocal
+
 async def get_db() -> AsyncGenerator[AsyncSession, None]:
     async with SessionLocal() as session:
-        yield session # 每个请求独享会话，依赖退出时关闭连接
+        yield session
 ```
 
-## 定义实体类
+退出 `async with` 时会话关闭，尚未提交的事务随之结束。写操作需要明确提交或使用事务上下文。
 
-关系两端分别定义 `User` 和 `GirlfriendConfig`，启动时注册两个模型。
+## 一对多关系
+
+`users.id` 是用户主键，`girlfriend_configs.user_id` 是外键。两边都使用 `BigInteger`，`back_populates` 指向对方的关系属性。
 
 ```python title="models/user.py" showLineNumbers
+from datetime import datetime
+from sqlalchemy import BigInteger, DateTime, String, func
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+from db.session import Base
+
 class User(Base):
     __tablename__ = "users"
 
@@ -109,98 +117,37 @@ class User(Base):
     )
 ```
 
-### 实体类定义
+~~~python title="models/girlfriend_config.py" showLineNumbers
+from datetime import datetime
+from sqlalchemy import BigInteger, Boolean, DateTime, ForeignKey, String, Text, func
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+from db.session import Base
 
-```python title="models/girlfriend_config.py" showLineNumbers
 class GirlfriendConfig(Base):
-    """
-    女友配置实体类
-    对应数据库表：girlfriend_configs
-    """
-
-    # 1. 表名定义
     __tablename__ = "girlfriend_configs"
+    __table_args__ = {"comment": "用户角色配置"}
 
-    # 2. 表级参数（可选）
-    __table_args__ = {
-        "comment": "用户女友配置表",   # 表注释
-    }
-
-    # ========== 字段定义 ==========
-
-    # 3. 主键字段
-    id: Mapped[int] = mapped_column(
-        Integer,
-        primary_key=True,
-        autoincrement=True,
-        comment="配置ID",
-    )
-
-    # 4. 外键字段（关联用户表）
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
     user_id: Mapped[int] = mapped_column(
-        BigInteger,                                  # 类型要和 users.id 保持一致
-        ForeignKey("users.id", ondelete="CASCADE"),  # 删除时级联
-        nullable=False,
-        index=True,                                  # 创建索引，提升查询速度
-        comment="关联的用户ID",
+        BigInteger, ForeignKey("users.id", ondelete="CASCADE"), index=True
     )
-
-    # 5. 字符串字段
-    nickname: Mapped[str] = mapped_column(
-        String(50),
-        nullable=False,
-        default="默认昵称",  # Python 层默认值（应用层）
-        comment="女友昵称",
-    )
-
-    # 6. 长文本字段
-    personality: Mapped[Optional[str]] = mapped_column(
-        TEXT,
-        nullable=True,
-        comment="性格描述，支持长文本",
-    )
-
-    # 7. 时间字段 - 创建时间
+    nickname: Mapped[str] = mapped_column(String(50), default="默认昵称")
+    personality: Mapped[str | None] = mapped_column(Text)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[datetime] = mapped_column(
-        TIMESTAMP(timezone=True),
-        server_default=func.now(),  # 数据库默认值，插入时自动设置
-        nullable=False,
-        comment="创建时间",
+        DateTime(timezone=True), server_default=func.now()
     )
-
-    # 8. 时间字段 - 更新时间
     updated_at: Mapped[datetime] = mapped_column(
-        TIMESTAMP(timezone=True),
-        server_default=func.now(),
-        onupdate=func.now(),  # SQLAlchemy 生成 UPDATE 时加入；不是数据库触发器
-        nullable=False,
-        comment="最后更新时间",
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
-
-    # 9. 布尔字段
-    is_active: Mapped[bool] = mapped_column(
-        Boolean,
-        default=True,
-        nullable=False,
-        comment="是否激活（True=激活，False=禁用）",
-    )
-
-    # ========== 关系定义 ==========
-
-    # 10. 定义关联关系
     user: Mapped["User"] = relationship(
-        back_populates="girlfriend_configs",  # User 类中对应的属性名
-        lazy="selectin",                      # 异步下用 selectin，不要用默认的 select 懒加载
+        back_populates="girlfriend_configs", lazy="selectin"
     )
-
-    # ========== 特殊方法 ==========
 
     def __repr__(self):
-        """对象字符串表示，用于调试"""
-        return f"<GirlfriendConfig(id={self.id}, nickname='{self.nickname}')>"
+        return f"<GirlfriendConfig(id={self.id}, nickname={self.nickname!r})>"
 
     def to_dict(self):
-        """转换为字典，用于 API 响应"""
         return {
             "id": self.id,
             "nickname": self.nickname,
@@ -208,9 +155,136 @@ class GirlfriendConfig(Base):
             "created_at": self.created_at.isoformat() if self.created_at else None,
             "is_active": self.is_active,
         }
-```
+~~~
 
-### 常用数据类型速查
+删除用户时，数据库外键的 `ON DELETE CASCADE` 负责级联删除。将配置从用户集合中移除时，ORM 的 `delete-orphan` 会将失去归属的配置标记为删除。`onupdate=func.now()` 由 SQLAlchemy 生成更新语句时应用。
+
+## 初始化与写入
+
+建表前先导入两个模型，让 `Base.metadata` 包含两张表。以下脚本在空练习库中运行一次，创建用户并写入一条配置。
+
+~~~python title="init_db.py"
+import asyncio
+from db.engine import engine
+from db.session import Base, SessionLocal
+from models.user import User
+from models.girlfriend_config import GirlfriendConfig
+
+async def main():
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+        async with SessionLocal.begin() as db:
+            user = User(code="demo", user_name="Gin")
+            user.girlfriend_configs = [GirlfriendConfig(nickname="示例角色")]
+            db.add(user)
+    finally:
+        await engine.dispose()
+
+if __name__ == "__main__":
+    asyncio.run(main())
+~~~
+
+执行 `uv run python init_db.py`。`create_all` 创建缺失的表，已有表的结构变更可用 Alembic 管理。重复执行插入时，`code="demo"` 会触发唯一约束。
+
+`SessionLocal.begin()` 在正常退出时提交，发生异常时回滚。直接使用 `SessionLocal()` 写入时，需要显式管理提交和回滚。
+
+| 会话调用 | 行为 |
+| --- | --- |
+| `db.add(obj)`、`db.add_all(items)` | 将对象加入会话 |
+| `await db.execute(stmt)` | 执行语句，返回结果对象 |
+| `await db.delete(obj)` | 标记待删除的对象 |
+| `await db.flush()` | 将待处理的变更发送到数据库，事务仍未提交 |
+| `await db.commit()` | 提交当前事务 |
+| `await db.rollback()` | 回滚当前事务 |
+
+## 在 FastAPI 中查询
+
+接口从请求头读取 `code`，按唯一列查询用户。缺少请求头时由 FastAPI 返回 422，用户不存在时返回 404。此处的 `code` 仅用于查询。
+
+~~~python title="api/user.py"
+from fastapi import APIRouter, Depends, Header, HTTPException
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+from db.deps import get_db
+from models.user import User
+
+router = APIRouter()
+
+@router.get("/info")
+async def get_user_info(code: str = Header(), db: AsyncSession = Depends(get_db)):
+    stmt = select(User.created_at, User.id, User.user_name).where(User.code == code)
+    row = (await db.execute(stmt)).one_or_none()
+    if row is None:
+        raise HTTPException(status_code=404, detail="用户不存在")
+    return {"createTime": row.created_at, "userId": row.id, "userName": row.user_name}
+~~~
+
+~~~python title="main.py"
+from contextlib import asynccontextmanager
+from fastapi import FastAPI
+from api.user import router
+from db.engine import engine
+from models.girlfriend_config import GirlfriendConfig  # 注册关联模型
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    try:
+        yield
+    finally:
+        await engine.dispose()
+
+app = FastAPI(lifespan=lifespan)
+app.include_router(router)
+~~~
+
+执行 `uv run fastapi dev main.py` 后，向 `GET /info` 发送请求头 `code: demo`，响应应包含 `"userName":"Gin"`。路由和请求声明见 [FastAPI 路由与请求参数](/blog/fastapi)。
+
+## Result 取值方式
+
+| 方法 | 返回 | 说明 | 适用查询 |
+| --- | --- | --- | --- |
+| `result.one_or_none()` | 单行或 `None` | 不存在返回 `None`，多行报错 | 多列，如 `select(User.user_name, User.code)` |
+| `result.scalar_one_or_none()` | 单值或 `None` | 不存在返回 `None`，多行报错，自动解包 | 单列或单个实体，如 `select(User).where(User.id == 1)` |
+| `result.one()` | 单行 | 不存在或多行都报错 | 业务要求恰好一行的多列查询 |
+| `result.first()` | 第一行或 `None` | 不存在返回 `None` | 多列 |
+| `result.all()` | 列表 | 取所有行 | 多列 |
+| `result.scalar()` | 单值或 `None` | 取第一行第一列，不验证唯一性 | 单列 |
+| `result.scalars().all()` | 扁平列表 | 只查一列时返回 `[1, 2, 3]` | 单列 |
+| `result.mappings().all()` | RowMapping 列表 | 按列名访问，`[dict(row) for row in ...]` 转成普通字典 | 多列 |
+
+`rowcount` 取决于语句和驱动，可能为 -1。查询总行数可使用 `COUNT(*)`。
+
+## 连接、分组与分页
+
+按用户统计启用的配置数，保留至少有一条启用配置的用户。配置数相同时按用户 ID 排序，使翻页顺序稳定。
+
+~~~python title="query.py"
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+from models.user import User
+from models.girlfriend_config import GirlfriendConfig
+
+async def count_configs(db: AsyncSession, offset: int = 0):
+    count = func.count(GirlfriendConfig.id)
+    stmt = (
+        select(User.id, User.user_name, count.label("config_count"))
+        .join(GirlfriendConfig, User.id == GirlfriendConfig.user_id)
+        .where(GirlfriendConfig.is_active.is_(True))
+        .group_by(User.id, User.user_name)
+        .having(count >= 1)
+        .order_by(count.desc(), User.id)
+        .limit(10)
+        .offset(offset)
+    )
+    return (await db.execute(stmt)).all()
+~~~
+
+`WHERE` 在分组前过滤配置，`HAVING` 在分组后检查数量。`GROUP BY` 决定统计粒度。`DISTINCT` 对最终选出的列组合去重，若只选择数量，两个配置数相同的用户会合并成一个结果。
+
+## 字段类型与映射选项
+
+### 常用类型
 
 | Python 类型 | SQLAlchemy 类型 | 数据库类型 | 说明 |
 | --- | --- | --- | --- |
@@ -240,7 +314,7 @@ class GirlfriendConfig(Base):
 | `str` | `VARCHAR(100)` | VARCHAR(100) | 变长字符串（与 `String(100)` 等价） |
 | `int` | `SmallInteger()` | SMALLINT | 小整数 |
 
-### 常见配置选项
+### mapped_column 参数
 
 | `mapped_column()` 参数 | 适用类型 | 示例 | 效果 |
 | --- | --- | --- | --- |
@@ -253,106 +327,3 @@ class GirlfriendConfig(Base):
 | `server_default=值` | 所有类型 | `server_default=func.now()` | 数据库默认值 |
 | `onupdate=值` | DateTime/TIMESTAMP | `onupdate=func.now()` | 更新时自动设置 |
 | `ForeignKey()` | 所有类型 | `mapped_column(ForeignKey("users.id"))` | 设置为外键 |
-
-## 编写接口的流程
-
-写接口时按下面六步推进：
-
-| 步骤 | 内容 |
-| --- | --- |
-| 1 | 定义传参和数据库会话 |
-| 2 | 处理边界条件 |
-| 3 | 处理逻辑（可计算部分） |
-| 4 | 定义 SQL |
-| 5 | 执行 SQL，写入时按业务边界提交事务 |
-| 6 | 根据 SQL 返回内容定义接口返回值 |
-
-```python title="api/user.py" showLineNumbers
-router = APIRouter()
-
-@router.get("/info", response_model=Result[dict], summary="获取用户信息", tags=["角色信息"])
-async def get_user_info(
-    db: AsyncSession = Depends(get_db),      # step 1. 数据库会话
-    code: Optional[str] = Header(None),      # step 1. 传参
-):
-    # step 2. 边界条件
-    if code is None:
-        raise ParameterException("用户不存在", code=404)
-
-    # step 3. 处理逻辑（本例没有需要计算的部分）
-
-    # step 4. 定义 SQL（变量名用 stmt，不要和实体变量混淆）
-    stmt = select(User.created_at, User.id, User.user_name).where(User.code == code)
-
-    # step 5. 执行查询，不需要 commit
-    result = await db.execute(stmt)
-
-    # step 6. 根据 SQL 返回内容定义接口返回值
-    row = result.one_or_none()
-    if row is None:
-        raise ParameterException("用户不存在", code=404)
-
-    created_at, user_id, user_name = row
-    # 每次请求都新建响应对象；不要把响应对象定义成全局变量再修改，并发请求会互相覆盖
-    return Result.ok(data={
-        "createTime": created_at,
-        "userId": user_id,
-        "userName": user_name,
-    })
-```
-
-这个接口需要接入 [FastAPI 工程](/blog/fastapi)。请自行提供 `app.core` 中的异常和响应类型，把本篇的 `db`、`models` 包放在项目根目录，并在入口注册 `router`。
-
-初始化数据库时需 `import models.user` 和 `import models.girlfriend_config` 注册元数据，再在 `async with engine.begin() as conn` 中执行 `await conn.run_sync(Base.metadata.create_all)`。这只创建缺失的表，不替代结构迁移；生产环境使用 Alembic。程序结束时执行 `await engine.dispose()` 释放连接池。
-
-常用的会话操作（注意哪些需要 `await`）：
-
-```python title="session_methods.py" showLineNumbers
-await db.execute(stmt)       # 执行 SQL 并拿到结果，不等于提交事务
-await db.commit()            # 提交本次事务，持久化写入
-db.add(obj)                  # 新增一个对象（同步方法，不需要 await）
-db.add_all([obj1, obj2])     # 批量新增（同步方法）
-await db.delete(obj)         # 删除对象（异步方法，需要 await）
-```
-
-以上是异步函数内部的方法速查，`db`、`stmt` 和对象由调用方提供。写操作也可以用 `async with SessionLocal.begin() as db:`，退出时成功提交、异常回滚；不要在这个上下文内部另行提前 `commit()`。查询同样会开启事务，会话关闭时会结束尚未提交的事务。
-
-### Result 常用方法
-
-`result` 是数据库执行 SQL 后返回的结果容器。更新/删除的 `rowcount` 是否可靠取决于驱动与语句，可能为 `-1`；不要将它用于普通 SELECT 的结果计数。
-
-| 方法 | 返回 | 说明 | 适用查询 |
-| --- | --- | --- | --- |
-| `result.one_or_none()` | 单行或 `None` | 不存在返回 `None`，多行报错 | 多列，如 `select(User.psd, User.code)` |
-| `result.scalar_one_or_none()` | 单值或 `None` | 不存在返回 `None`，多行报错，自动解包 | 单列或单个实体，如 `select(User).where(User.id == userid)` |
-| `result.one()` | 单行 | 不存在或多行都报错 | 业务要求恰好一行的多列查询 |
-| `result.first()` | 第一行或 `None` | 不存在返回 `None` | 多列 |
-| `result.all()` | 列表 | 取所有行 | 多列 |
-| `result.scalar()` | 单值或 `None` | 取第一行第一列，不验证唯一性 | 单列 |
-| `result.scalars().all()` | 扁平列表 | 只查一列时返回 `[1, 2, 3]` | 单列 |
-| `result.mappings().all()` | RowMapping 列表 | 按列名访问；`[dict(row) for row in ...]` 转成普通字典 | 多列 |
-
-## 构建 SQL 语句
-
-下面是聚合查询的结构模板，假设另有包含 `user_id` 的 `Order` 模型，且 `User` 有 `city`、`age`、`is_active` 列；这些字段不属于上面的最小模型。实际调用放在异步函数中，按自己的实体替换。
-
-```python title="query.py" showLineNumbers
-# User、Order 为已定义的实体类；下面统计「订单数超过 5 的城市」
-stmt = (
-    select(User.city, func.count(Order.id).label("order_count"))  # 1. 选择列（分组查询只能选分组列和聚合列）
-    .join(Order, User.id == Order.user_id)        # 2. JOIN
-    .where(User.is_active.is_(True))              # 3. WHERE 条件
-    .where(User.age >= 18)                        # 4. 可以多个 where
-    .group_by(User.city)                          # 5. GROUP BY
-    .having(func.count(Order.id) > 5)             # 6. HAVING 条件
-    .order_by(func.count(Order.id).desc())        # 7. ORDER BY（分组后只能按分组列或聚合结果排序）
-    .limit(10)                                    # 8. LIMIT
-    .offset(20)                                   # 9. OFFSET
-)
-
-rows = (await db.execute(stmt)).all()             # 10. 执行，返回 [(city, order_count), ...]
-```
-
-<Callout type="tip" title="DISTINCT 与分组查询">
-`GROUP BY` 决定分组粒度，`DISTINCT` 对最终选择列去重，二者不等价。例如按城市分组却只选订单数量时，不同城市可能得到同一个数量。通常选择了分组键的聚合查询不再需要额外去重。在 PostgreSQL 中，`select(User)` 配合 `group_by(User.city)` 会因其他列没有分组或聚合而报错；主键带来的函数依赖是另一种情况。
-</Callout>

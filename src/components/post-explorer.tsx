@@ -1,15 +1,24 @@
-"use client";
+'use client';
 
-import { useSearchParams } from "next/navigation";
-import Link from "next/link";
-import { X } from "lucide-react";
-import { CategoryFilter } from "./category-filter";
-import { PostList } from "./post-list";
-import type { Post } from "@/lib/post-types";
-import styles from "./catalog.module.css";
+import { useSearchParams } from 'next/navigation';
+import Link from 'next/link';
+import type { ReactNode } from 'react';
+import { X } from 'lucide-react';
+import {
+  applyFilters,
+  matchesFilters,
+  readFilters,
+  type CatalogFilters,
+} from '@/lib/catalog-filters';
+import { postTypes } from '@/lib/content-catalog';
+import type { Post } from '@/lib/post-types';
+import { FilterRow, ResultCount } from './catalog-filters';
+import { PostList } from './post-list';
+import styles from './catalog.module.css';
 
 type ExplorerProps = {
   posts: Post[];
+  feature: ReactNode;
   email?: string;
   repository?: string;
 };
@@ -22,83 +31,137 @@ function counts(values: string[]) {
 
 export function FilteredPosts(props: ExplorerProps) {
   const params = useSearchParams();
-  return <PostExplorer {...props} category={params.get("category")} tag={params.get("tag")} />;
+  return <PostExplorer {...props} filters={readFilters(params)} />;
 }
 
-export function PostExplorer({ posts, email, repository, category, tag }: ExplorerProps & {
-  category?: string | null;
-  tag?: string | null;
+export function PostExplorer({
+  posts,
+  email,
+  repository,
+  feature,
+  filters = {},
+}: ExplorerProps & {
+  filters?: CatalogFilters;
 }) {
   const categories = counts(posts.map((post) => post.category));
-  const selected = !tag && category && categories.has(category) ? category : "全部";
-  const visible = tag ? posts.filter((post) => post.tags.includes(tag))
-    : selected === "全部" ? posts.slice(1) : posts.filter((post) => post.category === selected);
-  const tags = counts(posts.flatMap((post) => [...new Set(post.tags)]));
+  const types = postTypes.filter((type) => posts.some((post) => post.type === type));
+  const { category, type, tag } = filters;
+  const filtered = Boolean(category || type || tag);
+  // 全部笔记的第一篇已在顶部展示，筛选时让它和其他文章一起参与匹配。
+  const visible = filtered ? posts.filter((post) => matchesFilters(post, filters)) : posts.slice(1);
+  const tags = counts(
+    posts
+      .filter((post) => matchesFilters(post, { category, type }))
+      .flatMap((post) => [...new Set(post.tags)])
+  );
   const common = [...tags].sort((a, b) => b[1] - a[1]).slice(0, 6);
-  const collections = [...categories].filter(([, count]) => count > 1).slice(0, 3);
-
-  function filter(key: "category" | "tag", value: string) {
-    const url = new URL(window.location.href);
-    url.searchParams.delete("category");
-    url.searchParams.delete("tag");
-    if (value !== "全部" && !(key === "tag" && value === tag)) url.searchParams.set(key, value);
-    window.history.pushState(null, "", url);
-    document.getElementById("notes")?.scrollIntoView();
-  }
+  const matchingCategories = counts(
+    posts.filter((post) => matchesFilters(post, { type, tag })).map((post) => post.category)
+  );
+  const collections = [...matchingCategories].filter(([, count]) => count > 1).slice(0, 3);
 
   return (
-    <section className={styles.columns} id="notes" aria-label="笔记">
-      <div>
-        <CategoryFilter
-          label="文章分类" options={["全部", ...categories.keys()]} selected={selected}
-          onSelect={(key) => filter("category", key)}
-          count={!tag && selected === "全部" ? "共 " + posts.length + " 篇" : visible.length + " 篇"}
-        />
-        {tag && (
-          <button className={styles.reset} onClick={() => filter("tag", tag)} aria-label={"清除主题 " + tag}>
-            {tag} <X size={13} />
-          </button>
-        )}
-        {visible.length ? <PostList key={tag || selected} posts={visible} /> : (
-          <p className={styles.empty}>暂无其他笔记</p>
-        )}
-      </div>
-      <aside className={styles.sidebar}>
-        {collections.length > 0 && (
-          <section>
-            <h2 className={styles.kicker}>近期合集</h2>
-            <ul>
-              {collections.map(([name, count]) => (
-                <li key={name}>
-                  <button type="button" aria-pressed={selected === name} onClick={() => filter("category", name)}>
-                    {name}<span className={styles.count}>{count} 篇</span>
+    <section className={styles.notes} id="notes" aria-label="笔记">
+      {!filtered && feature ? feature : <h1 className="sr-only">笔记</h1>}
+      <div className={styles.columns}>
+        <div>
+          <div className={styles.filterBar}>
+            <FilterRow
+              label="技术领域"
+              options={[...categories.keys()]}
+              selected={category}
+              onSelect={(category) => applyFilters({ ...filters, category })}
+            >
+              <ResultCount
+                count={`共 ${filtered ? visible.length : posts.length} 篇`}
+                onReset={filtered ? () => applyFilters({}) : undefined}
+              />
+            </FilterRow>
+            <FilterRow
+              label="内容类型"
+              options={types}
+              selected={type}
+              onSelect={(type) => applyFilters({ ...filters, type })}
+            />
+          </div>
+          {tag && (
+            <button
+              className={styles.reset}
+              onClick={() => applyFilters({ ...filters, tag: undefined })}
+              aria-label={'清除主题 ' + tag}
+            >
+              {tag}
+              <X size={14} />
+            </button>
+          )}
+          {visible.length ? (
+            <PostList key={[category, type, tag].join('/')} posts={visible} />
+          ) : (
+            <p className={styles.empty}>
+              {filtered ? '没有匹配的笔记，请更换或清空筛选条件。' : '暂无其他笔记'}
+            </p>
+          )}
+        </div>
+        <aside className={styles.sidebar}>
+          {collections.length > 0 && (
+            <section>
+              <h2 className={styles.kicker}>近期合集</h2>
+              <ul>
+                {collections.map(([name, count]) => (
+                  <li key={name}>
+                    <button
+                      type="button"
+                      aria-pressed={category === name}
+                      onClick={() => applyFilters({ ...filters, category: name })}
+                    >
+                      {name}
+                      <span className={styles.count}>{count} 篇</span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+          {common.length > 0 && (
+            <section>
+              <h2 className={styles.kicker}>常用主题</h2>
+              <div className={styles.topics}>
+                {common.map(([topic]) => (
+                  <button
+                    className="tag-item"
+                    type="button"
+                    key={topic}
+                    aria-pressed={tag === topic}
+                    onClick={() =>
+                      applyFilters({
+                        ...filters,
+                        tag: tag === topic ? undefined : topic,
+                      })
+                    }
+                  >
+                    {topic}
                   </button>
-                </li>
-              ))}
-            </ul>
-          </section>
-        )}
-        {common.length > 0 && (
-          <section>
-            <h2 className={styles.kicker}>常用主题</h2>
-            <div className={styles.topics}>
-              {common.map(([topic]) => (
-                <button className="tag-item" type="button" key={topic} aria-pressed={tag === topic} onClick={() => filter("tag", topic)}>
-                  {topic}
-                </button>
-              ))}
+                ))}
+              </div>
+            </section>
+          )}
+          <section className={styles.archive}>
+            <h2>更新与归档</h2>
+            <p>
+              通过 <a href="/feed.xml">RSS</a> 订阅笔记，或查看
+              <Link href="/timeline">更新记录</Link>。
+            </p>
+            <div>
+              {repository && (
+                <a href={repository} target="_blank" rel="noreferrer">
+                  GitHub ↗
+                </a>
+              )}
+              {email && <a href={'mailto:' + email}>{email}</a>}
             </div>
           </section>
-        )}
-        <section className={styles.archive}>
-          <h2>更新与归档</h2>
-          <p>通过 <a href="/feed.xml">RSS</a> 订阅笔记，或查看<Link href="/timeline">更新记录</Link>。</p>
-          <div>
-            {repository && <a href={repository} target="_blank" rel="noreferrer">GitHub ↗</a>}
-            {email && <a href={"mailto:" + email}>{email}</a>}
-          </div>
-        </section>
-      </aside>
+        </aside>
+      </div>
     </section>
   );
 }

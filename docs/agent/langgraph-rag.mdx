@@ -1,0 +1,235 @@
+---
+title: 'LangGraph 与 PGVector 检索增强生成'
+description: '将文档切分并写入 PostgreSQL，通过检索节点和生成节点构建 RAG 流程。'
+category: 'Agent'
+tags: 'LangGraph,RAG,PostgreSQL,pgvector,Embedding'
+date: '2026-08-10'
+readTime: '9 分钟'
+author: 'Gin'
+type: '教程'
+IS_SHOW: TRUE
+---
+
+检索节点根据问题查询相关文档，生成节点将文档内容和原问题一起提交给模型。两个节点通过 `RAGState.docs` 传递检索结果。
+
+```mermaid title="最小的 RAG 图"
+graph LR
+  S[START] --> R[retrieve]
+  R --> G[generate]
+  G --> E[END]
+```
+
+## 依赖与连接
+
+```sh title="安装"
+uv add "langgraph>=1,<2" "langgraph-checkpoint-postgres>=3,<4" langchain-postgres langchain-text-splitters "psycopg[binary,pool]" pgserver "langchain-openai>=1,<2"
+```
+
+| 包 | 作用 |
+| --- | --- |
+| langgraph | 用 `StateGraph` 定义检索和生成节点 |
+| langgraph-checkpoint-postgres | `PostgresSaver`（保存图状态）与 `PostgresStore`（长期记忆） |
+| langchain-postgres | `PGVector` 向量库 |
+| langchain-text-splitters | 文档切分 |
+| psycopg[binary,pool] | Postgres 驱动，`PostgresSaver` 和 `PostgresStore` 需要 |
+| pgserver | 用 pip 安装的内嵌 Postgres，自带 pgvector 扩展 |
+| langchain-openai | `ChatOpenAI` 与 `OpenAIEmbeddings` |
+
+下文代码块按顺序运行，共用 `db`、`SA_URI`、`embeddings`、`vector_store` 和 `retriever`。聊天模型从 [llm.py](/blog/langgraph#模型配置) 导入。
+
+### 本地 PostgreSQL
+
+`pgserver` 用于本地开发和测试。数据目录的上级目录需已存在。使用已有 PostgreSQL 服务时，可跳过本地启动步骤，直接配置连接串并启用 pgvector。
+
+```py title="pgserver_basic.py"
+import pgserver
+
+db = pgserver.get_server("./pgdata")   # 初始化（如需）并启动，返回服务句柄
+print(db.get_uri())                    # 连接串，交给 psycopg 或 SQLAlchemy 使用
+
+print(db.psql("select version();"))    # 直接执行 SQL
+```
+
+| cleanup_mode | 行为 |
+| --- | --- |
+| `'stop'`（默认） | 最后一个使用者退出时停止服务，数据目录保留 |
+| `'delete'` | 停止服务，并删除数据目录，适合测试 |
+| `None` | 不停止，也不删除 |
+
+### 启用扩展
+
+```py title="create_extension.py"
+db.psql("create extension if not exists vector;")
+print(db.psql("select extversion from pg_extension where extname = 'vector';"))
+```
+
+### 连接串
+
+| 使用方 | 连接串写法 |
+| --- | --- |
+| `PostgresSaver`、`PostgresStore`（直接用 psycopg） | `postgresql://...`，即 `get_uri()` 的原样输出 |
+| `PGVector`（通过 SQLAlchemy） | `postgresql+psycopg://...`，显式指定 psycopg 驱动 |
+
+```py title="uri.py"
+DB_URI = db.get_uri()
+SA_URI = DB_URI.replace("postgresql://", "postgresql+psycopg://", 1)
+```
+
+```mermaid title="一个 Postgres 承担三种角色"
+graph LR
+  A[pgserver<br/>内嵌 Postgres + pgvector] --> B[PostgresSaver<br/>图状态与会话]
+  A --> C[PostgresStore<br/>跨会话的长期记忆]
+  A --> D[PGVector<br/>知识库向量]
+```
+
+| 角色 | 类 | 保存什么 | 谁来写 |
+| --- | --- | --- | --- |
+| 图状态 | `PostgresSaver` | 每个超步的状态快照 | 框架自动写 |
+| 长期记忆 | `PostgresStore` | 用户级的小条目 | 业务节点 |
+| 知识库 | `PGVector` | 批量导入的文档块 | 入库脚本 |
+
+## 生成文档向量
+
+`embed_query` 处理单个查询，`embed_documents` 批量处理文本。文档和问题应使用同一套嵌入配置。
+
+```py title="embeddings.py"
+from langchain_openai import OpenAIEmbeddings
+
+embeddings = OpenAIEmbeddings(model="text-embedding-3-small")
+
+vector = embeddings.embed_query("什么是 StateGraph")            # 单条查询 → 一个向量
+vectors = embeddings.embed_documents(["文档一", "文档二"])       # 多条文档 → 向量列表
+
+print(len(vector))  # 向量维度，如 1536；PostgresStore 的 dims 要与此一致
+```
+
+## 切分文档
+
+先按 Markdown 标题划分章节，再限制单块长度。`chunk_overlap` 保留相邻块的重叠文本。其他文件格式见 [文本切分与知识库](/blog/agent_03)。
+
+```py title="splitters.py"
+from langchain_text_splitters import MarkdownHeaderTextSplitter, RecursiveCharacterTextSplitter
+
+md = "# 总览\n介绍。\n## 安装\n用 uv add 安装。\n## 使用\n调用 invoke。\n"
+
+# 按 Markdown 标题切分，标题会进入元数据
+header_splitter = MarkdownHeaderTextSplitter(headers_to_split_on=[("#", "h1"), ("##", "h2")])
+docs = header_splitter.split_text(md)
+print([(d.page_content, d.metadata) for d in docs])
+# [('介绍。', {'h1': '总览'}),
+#  ('用 uv add 安装。', {'h1': '总览', 'h2': '安装'}),
+#  ('调用 invoke。', {'h1': '总览', 'h2': '使用'})]
+
+# 按长度切分；块过长时可以在标题切分之后再切一次
+char_splitter = RecursiveCharacterTextSplitter(chunk_size=500, chunk_overlap=50)
+chunks = char_splitter.split_documents(docs)
+```
+
+## 写入 PGVector
+
+下例用三条短文档演示写入。导入实际文档时，将 `docs` 换成切分结果，并为每个块分配稳定且唯一的 ID。
+
+```py title="pgvector_store.py"
+from langchain_postgres import PGVector
+from langchain_core.documents import Document
+
+vector_store = PGVector(
+    embeddings=embeddings,
+    collection_name="docs",   # 集合名，相当于一张逻辑上的"表"
+    connection=SA_URI,        # SQLAlchemy 形式的连接串
+    use_jsonb=True,           # 元数据用 JSONB 存储，便于过滤
+)
+
+docs = [
+    Document(page_content="LangGraph 用 StateGraph 构建图", metadata={"source": "lg.mdx"}),
+    Document(page_content="pgvector 提供向量相似度检索", metadata={"source": "pg.mdx"}),
+    Document(page_content="Redis 可以做缓存", metadata={"source": "redis.mdx"}),
+]
+
+ids = vector_store.add_documents(docs, ids=["lg-1", "pg-1", "redis-1"])
+```
+
+## 相似度查询
+
+```py title="pgvector_search.py"
+# 1. 相似度检索
+results = vector_store.similarity_search("StateGraph 怎么用", k=2)
+
+# 2. 带分数：分数是"距离"，越小越相似
+for doc, score in vector_store.similarity_search_with_score("StateGraph 怎么用", k=2):
+    print(doc.page_content, round(score, 3))
+
+# 3. 元数据过滤
+vector_store.similarity_search("检索", k=3, filter={"source": "pg.mdx"})
+vector_store.similarity_search("检索", k=3, filter={"source": {"$in": ["pg.mdx", "redis.mdx"]}})
+```
+
+`similarity_search_with_score` 在此返回余弦距离，值越小越相似。原生 SQL 见 [pgvector 速查](/snippets/database/pgvector)。
+
+## 创建检索器
+
+`as_retriever` 将向量库封装成 Runnable。输入问题字符串，返回文档列表。
+
+```py title="retriever.py"
+retriever = vector_store.as_retriever(search_kwargs={"k": 2})
+docs = retriever.invoke("StateGraph 怎么用")
+
+# 换成最大边际相关（MMR）检索：在相关的基础上增加结果的多样性
+mmr_retriever = vector_store.as_retriever(
+    search_type="mmr",
+    search_kwargs={"k": 2, "fetch_k": 10},  # 先取 10 条候选，再从中挑 2 条
+)
+```
+
+## 构建检索增强图
+
+```py title="rag_graph.py"
+from llm import model
+
+from typing import TypedDict
+from langchain_core.documents import Document
+from langchain_core.prompts import ChatPromptTemplate
+from langgraph.graph import StateGraph, START, END
+
+
+class RAGState(TypedDict):
+    question: str
+    docs: list[Document]
+    answer: str
+
+
+prompt = ChatPromptTemplate.from_messages([
+    ("system", "仅根据提供的资料回答。缺少依据时说明资料不足。\n\n资料：\n{context}"),
+    ("human", "{question}"),
+])
+
+
+def retrieve(state: RAGState) -> dict:
+    return {"docs": retriever.invoke(state["question"])}
+
+
+def generate(state: RAGState) -> dict:
+    context = "\n\n".join(doc.page_content for doc in state["docs"])
+    reply = (prompt | model).invoke({"context": context, "question": state["question"]})
+    return {"answer": reply.text}
+
+
+builder = StateGraph(RAGState)
+builder.add_node(retrieve)
+builder.add_node(generate)
+builder.add_edge(START, "retrieve")
+builder.add_edge("retrieve", "generate")
+builder.add_edge("generate", END)
+
+graph = builder.compile()
+result = graph.invoke({"question": "什么是 StateGraph？", "docs": [], "answer": ""})
+print(result["answer"])
+```
+
+## 按 ID 删除测试数据
+
+以下命令仅删除示例中 ID 为 `redis-1` 的文档。
+
+```py title="pgvector_delete.py"
+vector_store.delete(ids=["redis-1"])
+```

@@ -1,0 +1,255 @@
+---
+title: 'Scrapy 分页与数据管道'
+description: '从 quotes.toscrape.com 读取正文、作者和标签，按下一页链接继续采集，用 Pipeline 写入文件。'
+category: 'Python'
+tags: 'Python,Scrapy,Pipeline,分页'
+date: '2026-08-06'
+readTime: '7 分钟'
+author: 'Gin'
+type: '教程'
+IS_SHOW: TRUE
+---
+
+Scrapy 的 Spider 从响应中产生两类对象。`QuoteItem` 交给 Pipeline 写入文件，下一页的 `Request` 交给调度器。最后一页没有下一页链接，分页在此结束。
+
+## 创建项目
+
+在 Python 3.10+ 的 uv 项目中使用 Scrapy 2.13。示例站点为 `quotes.toscrape.com`。单次请求和 HTML 解析见 [Requests 与 BeautifulSoup](/blog/spider)。
+
+```bash
+uv add "scrapy>=2.13,<2.14"
+uv run scrapy startproject water_tenders .
+```
+
+~~~bash
+uv run scrapy genspider toscrape quotes.toscrape.com
+~~~
+
+<FileTree
+  rootLabel="water_tenders"
+  tree={[
+    "water_tenders/items.py",
+    "water_tenders/middlewares.py",
+    "water_tenders/pipelines.py",
+    "water_tenders/settings.py",
+    "water_tenders/spiders/toscrape.py",
+    "water_tenders/__init__.py",
+    "scrapy.cfg"
+  ]}
+/>
+
+| 文件 | 职责 |
+| --- | --- |
+| `items.py` | 定义正文、作者与标签 |
+| `spiders/toscrape.py` | 解析当前页并生成后续请求 |
+| `pipelines.py` | 接收每条记录并写入文件 |
+| `middlewares.py` | 在下载前后处理请求或响应 |
+| `settings.py` | 配置并发、超时、限速和启用的组件 |
+| `scrapy.cfg` | 指定项目配置入口 |
+
+## 定义记录与分页规则
+
+~~~python title="water_tenders/items.py"
+from dataclasses import dataclass
+
+@dataclass
+class QuoteItem:
+    text: str | None
+    author: str | None
+    tags: list[str]
+~~~
+
+~~~python title="water_tenders/spiders/toscrape.py" showLineNumbers
+import scrapy
+from water_tenders.items import QuoteItem
+
+class ToscrapeSpider(scrapy.Spider):
+    name = "toscrape"
+    allowed_domains = ["quotes.toscrape.com"]
+    start_urls = ["https://quotes.toscrape.com/"]
+
+    def parse(self, response):
+        for quote in response.css("div.quote"):
+            yield QuoteItem(
+                text=quote.css("span.text::text").get(),
+                author=quote.css("small.author::text").get(),
+                tags=quote.css("div.tags a.tag::text").getall(),
+            )
+
+        next_page = response.css("nav ul.pager li.next a::attr(href)").get()
+        if next_page:
+            yield response.follow(next_page, callback=self.parse)
+~~~
+
+`get()` 取第一个匹配值，没有匹配时返回 `None`。`getall()` 返回全部匹配值组成的列表。`response.follow` 可根据当前页面地址解析相对链接。
+
+## 通过 Pipeline 写入文件
+
+~~~python title="water_tenders/pipelines.py"
+class WaterTendersPipeline:
+    def open_spider(self, spider):
+        self.file = open("quotes.txt", "a", encoding="utf-8")
+
+    def process_item(self, item, spider):
+        self.file.write(f"by: {item.author}\n")
+        self.file.write(f"tags: {', '.join(item.tags)}\n")
+        self.file.write(f"text: {item.text}\n")
+        self.file.write("-" * 30 + "\n")
+        return item
+
+    def close_spider(self, spider):
+        self.file.close()
+~~~
+
+`open_spider` 在启动时打开文件，`process_item` 每次处理一条记录，`close_spider` 关闭文件。多个管道按优先级数值从小到大运行，上一个管道的返回值传给下一个。需要丢弃记录时可抛出 `scrapy.exceptions.DropItem`。
+
+## 配置与运行
+
+将以下设置加入 `water_tenders/settings.py`。示例限制单域名并发，启用站点规则检查和下载延迟。
+
+~~~python title="water_tenders/settings.py"
+ROBOTSTXT_OBEY = True
+DOWNLOAD_DELAY = 2
+CONCURRENT_REQUESTS_PER_DOMAIN = 2
+DOWNLOAD_TIMEOUT = 30
+ITEM_PIPELINES = {"water_tenders.pipelines.WaterTendersPipeline": 300}
+~~~
+
+在 `scrapy.cfg` 所在目录执行命令。
+
+| 命令 | 用途 |
+| --- | --- |
+| `uv run scrapy list` | 核对 Spider 名称 |
+| `uv run scrapy shell "https://quotes.toscrape.com/"` | 在交互环境中调试选择器 |
+| `uv run scrapy crawl toscrape` | 启动任务，向 `quotes.txt` 追加数据 |
+| `uv run scrapy crawl toscrape -L WARNING` | 仅显示警告及以上级别的日志 |
+
+## 下载中间件
+
+`process_request` 返回 `None` 时，请求继续经过后续中间件和下载器。以下示例仅在本地已有对应代理的环境中启用。
+
+```python title="water_tenders/middlewares.py" showLineNumbers
+class ProxyMiddleware:
+    PROXY = "http://127.0.0.1:7890"  # 本地代理示例
+
+    def process_request(self, request, spider):
+        # 设置代理后返回 None，请求会继续真实下载
+        request.meta["proxy"] = self.PROXY
+        return None
+```
+
+```python title="water_tenders/settings.py" showLineNumbers
+DOWNLOADER_MIDDLEWARES = {
+    # 数字越小，process_request 越先执行
+    "water_tenders.middlewares.ProxyMiddleware": 544,
+}
+```
+
+<Details title="调试时返回固定 HTML 响应">
+
+```python title="water_tenders/middlewares.py" showLineNumbers
+from scrapy.http import HtmlResponse
+
+class MockResponseMiddleware:
+    def process_request(self, request, spider):
+        # 直接返回 Response 会跳过后续下载器，常用于调试或本地 mock
+        return HtmlResponse(
+            url=request.url,
+            status=200,
+            encoding="utf-8",
+            body="Test Downloader Middleware",
+        )
+```
+
+启用 `MockResponseMiddleware` 后，请求会直接收到固定响应，跳过真实下载。示例正文中没有 `div.quote`，此时 Spider 不产生记录。恢复真实请求前移除该中间件。
+
+</Details>
+
+## 限速、重试与日志
+
+| 配置项 | 作用 |
+| --- | --- |
+| `USER_AGENT`、`ROBOTSTXT_OBEY` | 标识客户端，遵循站点规则 |
+| `RETRY_TIMES`、`RETRY_HTTP_CODES` | 限制重试次数与状态码范围 |
+| `AUTOTHROTTLE_*` | 根据响应延迟调整下载速度 |
+| `MEMUSAGE_*`、`CLOSESPIDER_TIMEOUT` | 设置资源监测和运行时长限制 |
+| `HTTPCACHE_*` | 开发阶段缓存响应，减少重复请求 |
+
+<Details title="settings.py · 完整配置示例">
+
+```python title="water_tenders/settings.py" showLineNumbers
+# Scrapy settings for water_tenders project
+
+BOT_NAME = "water_tenders"
+SPIDER_MODULES = ["water_tenders.spiders"]
+NEWSPIDER_MODULE = "water_tenders.spiders"
+
+# 请求与限速
+USER_AGENT = "LearningSpider/1.0"
+ROBOTSTXT_OBEY = True
+DOWNLOAD_DELAY = 2      # 请求间隔 2 秒
+CONCURRENT_REQUESTS_PER_DOMAIN = 2  # 每域名并发数
+RANDOMIZE_DOWNLOAD_DELAY = True     # 在 0.5~1.5 倍延迟间随机，避免固定时间集中请求
+
+# 请求头
+# Accept-Encoding 根据已安装的解压库自动设置
+DEFAULT_REQUEST_HEADERS = {
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8",
+    "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+}
+
+# 下载中间件
+# 自定义中间件在这里注册，数字越小越靠近引擎
+DOWNLOADER_MIDDLEWARES = {
+    # "water_tenders.middlewares.ProxyMiddleware": 544,  # 需要代理时取消注释
+}
+
+# 重试机制
+RETRY_ENABLED = True
+RETRY_TIMES = 3  # 失败重试 3 次
+RETRY_HTTP_CODES = [500, 502, 503, 504, 408, 429]  # 这些状态码触发重试
+
+# 重定向
+REDIRECT_ENABLED = True
+REDIRECT_MAX_TIMES = 3  # 最多跟随 3 次重定向
+
+# 超时设置
+DOWNLOAD_TIMEOUT = 30  # 下载超时 30 秒
+
+# 数据管道
+ITEM_PIPELINES = {
+    "water_tenders.pipelines.WaterTendersPipeline": 300,
+}
+
+# 自动限速
+AUTOTHROTTLE_ENABLED = True
+AUTOTHROTTLE_START_DELAY = 1.0
+AUTOTHROTTLE_MAX_DELAY = 10.0
+AUTOTHROTTLE_TARGET_CONCURRENCY = 1.0
+AUTOTHROTTLE_DEBUG = False
+
+# 日志
+LOG_LEVEL = "INFO"
+LOG_FILE = "scrapy.log"
+LOG_FILE_APPEND = True
+LOG_FORMAT = "%(asctime)s [%(name)s] %(levelname)s: %(message)s"
+
+# 输出编码
+FEED_EXPORT_ENCODING = "utf-8"
+
+# 内存/性能
+MEMUSAGE_ENABLED = True     # 仅在支持该扩展的平台生效
+MEMUSAGE_WARNING_MB = 384   # 内存超过 384MB 时发出警告
+MEMUSAGE_LIMIT_MB = 512     # 内存超过 512MB 时关闭爬虫
+CLOSESPIDER_TIMEOUT = 3600  # 爬虫运行 1 小时后自动关闭（防止死循环）
+
+# 调试（开发时启用）
+# HTTPCACHE_ENABLED = True            # 开发时启用缓存，避免重复请求
+# HTTPCACHE_EXPIRATION_SECS = 86400   # 缓存 24 小时
+# HTTPCACHE_DIR = "httpcache"
+# HTTPCACHE_IGNORE_HTTP_CODES = [500, 502, 503]
+```
+
+</Details>
+
+参考书目为崔庆才《Python 3 网络爬虫开发实战》第 2 版，人民邮电出版社，2021 年。

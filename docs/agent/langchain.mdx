@@ -1,85 +1,52 @@
 ---
-title: 'LangChain 1.x 基础：消息、提示词、记忆与流式输出（ChatOpenAI 版）'
-description: '以 ChatOpenAI 为核心，系统梳理 LangChain 的消息、提示词、结构化输出、config、记忆、流式输出与调用拦截'
+title: 'LangChain 1.x 模型调用与消息格式'
+description: '使用 ChatOpenAI 发送单次和批量请求，读取 AIMessage，并用 Runnable 组合处理步骤。'
 category: 'Agent'
-tags: 'LangChain,ChatOpenAI,Prompt,Memory,Streaming'
+tags: 'LangChain,ChatOpenAI,Runnable,消息'
 date: '2026-08-10'
-readTime: '25 分钟'
+readTime: '6 分钟'
 author: 'Gin'
+type: '知识笔记'
 IS_SHOW: TRUE
 ---
 
-## 环境与依赖
+LangChain 的模型、提示词和输出解析器都可以通过 `Runnable` 接口调用。`ChatOpenAI` 接收文本或消息列表，返回 `AIMessage`。
+
+## 安装与配置
+
+Python 3.11+。以下依赖覆盖本系列的模型调用、消息处理和记忆存储。
 
 ```sh title="安装"
 uv add "langchain>=1,<2" "langchain-openai>=1,<2" "langgraph>=1,<2"
 ```
 
-| 包 | 本文中的作用 |
+| 包 | 用途 |
 | --- | --- |
-| langchain | v1 的应用层入口，本文用到 `langchain.messages` |
-| langchain-core | 消息、提示词、Runnable、回调等核心抽象；会随主包安装 |
-| langchain-openai | `ChatOpenAI`，OpenAI 及兼容服务的适配器 |
-| langgraph | 本文只借用其中的 `InMemoryStore` 做长期记忆 |
-| langchain-ollama | 可选；调用本地 Ollama 服务 |
-| langchain-community | 按需安装的社区集成 |
-| langchain-classic | 维护旧版代码时使用；本文不需要 |
+| `langchain` | 消息和应用层接口 |
+| `langchain-core` | Runnable、提示词、回调，随主包安装 |
+| `langchain-openai` | ChatOpenAI 和 OpenAIEmbeddings |
+| `langgraph` | 会话外的记忆存储 |
 
-本文代码假定 Python 3.11 及以上。异步场景下，config 的自动传递依赖 3.11 的 contextvars 行为。
-
-<Callout type="note" title="本文的范围">
-全文只用 `ChatOpenAI` 直接调用模型，不使用 `create_agent`。这样每一步发生了什么都看得见，也更容易迁移到别的框架。
-</Callout>
-
-## LangChain 1.x 的分层
-
-```mermaid title="LangChain 1.x 的分层"
-graph TD
-  A[你的应用代码] --> B[langchain<br/>langchain.messages / init_chat_model]
-  A --> C[langchain-openai<br/>ChatOpenAI]
-  B --> D[langchain-core<br/>消息 / 提示词 / Runnable]
-  C --> D
-  A --> E[langgraph<br/>Store 等运行时组件]
-```
-
-记住一条规则就够了：**提示词、模型、输出解析器、自定义函数，全都是 Runnable。** 它们有统一的调用方式，也能用 `|` 串起来。
-
-| 方法 | 作用 |
-| --- | --- |
-| `invoke` / `ainvoke` | 单次调用，返回完整结果 |
-| `stream` / `astream` | 流式调用，逐块返回 |
-| `batch` / `abatch` | 批量调用，可用 config 限制并发 |
-| `\|` 组合 | 把多个 Runnable 串成一条链，链本身也是 Runnable |
-
-```py title="runnable_demo.py"
-from langchain_core.runnables import RunnableLambda
-
-add_one = RunnableLambda(lambda x: x + 1)
-double = RunnableLambda(lambda x: x * 2)
-
-seq = add_one | double
-print(seq.invoke(1))        # 4
-print(seq.batch([1, 2, 3]))  # [4, 6, 8]
-```
-
-后面所有章节的 `invoke`、`stream`、`batch`、`config` 都建立在这个统一接口上。
-
-## 模型调用
+在环境变量中配置 `OPENAI_API_KEY` 和 `OPENAI_MODEL`。使用兼容服务时，额外设置 `OPENAI_BASE_URL`。将客户端保存在 `llm.py`，其他脚本从该模块导入 `model`。
 
 ```py title="llm.py"
 import os
 from langchain_openai import ChatOpenAI
 
 model = ChatOpenAI(
-    model="gpt-5.5", 
+    model=os.environ["OPENAI_MODEL"],
     api_key=os.environ["OPENAI_API_KEY"],
-    base_url=os.environ.get("OPENAI_BASE_URL"),  # 兼容服务（DeepSeek、Ollama 等）填这里，官方服务可省略
+    base_url=os.environ.get("OPENAI_BASE_URL"),  # 兼容接口可指定服务地址
     timeout=30,
     max_retries=2,
 )
 ```
 
+## 单次与批量请求
+
 ```py title="invoke.py"
+from llm import model
+
 resp = model.invoke("用一句话介绍 LangChain")
 
 print(type(resp).__name__)  # AIMessage
@@ -92,9 +59,8 @@ answers = model.batch(
     config={"max_concurrency": 2},
 )
 ```
-## 消息对象
 
-原生接口中的 role / content 字典，对应到 LangChain 的消息对象：
+## 消息角色
 
 | 原生角色 | LangChain 类型 |
 | --- | --- |
@@ -104,6 +70,8 @@ answers = model.batch(
 | tool | ToolMessage |
 
 ```py title="messages.py"
+from llm import model
+
 from langchain.messages import SystemMessage, HumanMessage
 
 messages = [
@@ -119,9 +87,7 @@ resp = model.invoke([
 ])
 ```
 
-`langchain.messages` 是 v1 常用的消息入口；`trim_messages` 这类工具函数在 `langchain_core.messages` 中。
-
-`AIMessage` 上最常用的几个属性：
+### AIMessage 返回字段
 
 | 属性 | 含义 |
 | --- | --- |
@@ -132,683 +98,54 @@ resp = model.invoke([
 | `response_metadata` | 厂商返回的原始元数据，如结束原因、模型名 |
 | `tool_calls` | 模型请求调用的工具列表（工具的完整流程见工具专文） |
 
-### 消息不会自动产生记忆
-
-模型调用是无状态的，每次调用只看见你传进去的消息：
+### 多轮消息
 
 ```py title="no_memory.py"
+from llm import model
+
 print(model.invoke("我叫小明").text)
-print(model.invoke("我叫什么名字？").text)  # 模型并不知道
+print(model.invoke("我叫什么名字？").text)  # 第二次调用未传入上一轮消息
 ```
 
-要让模型"记得"，必须自己把历史消息一起传进去。这就是后面"记忆"一章要解决的问题。
+第二次请求只包含当前问题。连续对话需把历史消息一并提交，具体实现见 [会话历史与长期记忆](/blog/langchain-memory)。
 
-## 提示词
+## Runnable 调用接口
 
-### 静态提示词
-
-最直接的写法，是在消息列表开头放一条 `SystemMessage`，上一章已经用过。
-
-### 模板提示词
-
-需要复用、需要变量时，用 `ChatPromptTemplate`：
-
-```py title="prompt_template.py"
-from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
-from langchain_core.output_parsers import StrOutputParser
-
-prompt = ChatPromptTemplate.from_messages([
-    ("system", "你是{role}，请用{language}回答，不超过{limit}字。"),
-    MessagesPlaceholder("history", optional=True),
-    ("human", "{question}"),
-])
-
-messages = prompt.invoke({
-    "role": "Java 面试官",
-    "language": "中文",
-    "limit": 100,
-    "question": "说说 HashMap 的扩容机制",
-}).to_messages()
-
-# 用 | 串成链：提示词 → 模型 → 字符串解析
-chain = prompt | model | StrOutputParser()
-print(chain.invoke({
-    "role": "Java 面试官",
-    "language": "中文",
-    "limit": 100,
-    "question": "说说 HashMap 的扩容机制",
-}))
+```mermaid title="LangChain 1.x 的分层"
+graph TD
+  A[你的应用代码] --> B[langchain<br/>langchain.messages / init_chat_model]
+  A --> C[langchain-openai<br/>ChatOpenAI]
+  B --> D[langchain-core<br/>消息 / 提示词 / Runnable]
+  C --> D
+  A --> E[langgraph<br/>Store 等运行时组件]
 ```
 
-- `MessagesPlaceholder` 为一整段消息列表预留位置，是接入历史消息的标准方式。`optional=True` 表示不传也不会报错。
-- `StrOutputParser` 把 `AIMessage` 转成字符串，链的输出就是纯文本。
-
-### Few-shot 示例提示词
-
-用几组输入输出示例，约束模型的格式和风格：
-
-```py title="few_shot.py"
-from langchain_core.prompts import FewShotChatMessagePromptTemplate
-
-examples = [
-    {"input": "今天特别开心", "output": "positive"},
-    {"input": "服务太差了", "output": "negative"},
-]
-
-few_shot = FewShotChatMessagePromptTemplate(
-    examples=examples,
-    example_prompt=ChatPromptTemplate.from_messages([
-        ("human", "{input}"),
-        ("ai", "{output}"),
-    ]),
-)
-
-prompt = ChatPromptTemplate.from_messages([
-    ("system", "判断情绪，只输出 positive、negative 或 neutral"),
-    few_shot,
-    ("human", "{input}"),
-])
-
-print((prompt | model | StrOutputParser()).invoke({"input": "一般般吧"}))
-```
-
-### 动态提示词
-
-提示词里需要放运行时才知道的信息（当前时间、用户级别）时，有两种常用写法：
-
-```py title="dynamic_prompt.py"
-from datetime import datetime
-from langchain.messages import SystemMessage, HumanMessage
-
-# 写法一：给模板变量传一个可调用对象，每次格式化时才求值
-prompt = ChatPromptTemplate.from_messages([
-    ("system", "你是技术助手。当前时间：{now}"),
-    ("human", "{question}"),
-]).partial(now=lambda: datetime.now().strftime("%Y-%m-%d %H:%M"))
-
-# 写法二：用普通函数根据运行时数据构造 SystemMessage
-def build_system_prompt(user: dict) -> SystemMessage:
-    if user.get("level") == "beginner":
-        style = "多举例，少用术语"
-    else:
-        style = "直接给结论和底层原理"
-    return SystemMessage(f"你是技术助手。回答风格：{style}。")
-
-user = {"name": "小明", "level": "beginner"}
-resp = model.invoke([build_system_prompt(user), HumanMessage("讲讲 Runnable")])
-```
-
-写法一适合变量简单、模板固定的场景；写法二适合需要分支逻辑的场景。
-
-| 写法 | 适用场景 |
+| 方法 | 作用 |
 | --- | --- |
-| 静态 `SystemMessage` | 固定人设，一次性脚本 |
-| `ChatPromptTemplate` | 需要变量、需要复用 |
-| `FewShotChatMessagePromptTemplate` | 用示例约束格式和风格 |
-| `partial` 传可调用对象 | 时间、随机数等每次都要重新计算的值 |
-| 函数构造 `SystemMessage` | 提示词内容依赖运行时数据，有分支逻辑 |
+| `invoke` / `ainvoke` | 单次调用，返回完整结果 |
+| `stream` / `astream` | 流式调用，逐块返回 |
+| `batch` / `abatch` | 批量调用，可用 config 限制并发 |
+| `\|` 组合 | 把多个 Runnable 串成一条链，链本身也是 Runnable |
 
-## 结构化输出
+`RunnableLambda` 将普通函数包装成 Runnable。下例先加 1 再乘 2，输入 `1` 得到 `4`。
 
-结构化输出用于让模型返回固定格式。
-
-```py title="structured_output.py"
-from typing import Literal
-from pydantic import BaseModel, Field
-
-
-class Review(BaseModel):
-    """对一段用户评价的分析结果"""
-
-    summary: str = Field(description="一句话概括")
-    emotion: Literal["positive", "neutral", "negative"] = Field(description="整体情绪")
-    keywords: list[str] = Field(description="不超过 3 个关键词")
-
-
-structured_model = model.with_structured_output(Review)
-
-result = structured_model.invoke("这家店的面很好吃，就是等位太久了")
-print(type(result).__name__)  # Review，是 Pydantic 对象，不是字典
-print(result.summary)
-print(result.emotion)
-print(result.keywords)
-```
-
-`with_structured_output` 返回的仍然是 Runnable，可以继续用 `|` 组合、用 `stream`、`batch` 调用。
-
-两个常用选项：
-
-```py title="structured_options.py"
-# 1. 同时拿到原始消息和解析结果，便于排查解析失败
-structured_model = model.with_structured_output(Review, include_raw=True)
-out = structured_model.invoke("这家店的面很好吃，就是等位太久了")
-print(out["parsed"])         # Review 对象，解析失败时为 None
-print(out["parsing_error"])  # 解析异常，成功时为 None
-print(out["raw"].usage_metadata)
-
-# 2. 指定底层实现方式
-structured_model = model.with_structured_output(Review, method="function_calling")
-```
-
-<Callout type="tip" title="兼容服务不支持 json_schema 怎么办">
-`ChatOpenAI` 默认使用 `json_schema` 方式。部分兼容服务没有实现这个能力，遇到报错时，把 `method` 改成 `"function_calling"` 或 `"json_mode"` 即可。
-</Callout>
-
-## Config 与运行时配置
-
-每个 Runnable 的 `invoke`、`stream`、`batch` 都能接收一个 `config` 参数，用来控制"这一次调用怎么跑、怎么追踪"，而不改动模型或链本身。
-
-| 字段 | 作用 |
-| --- | --- |
-| `tags` | 标签列表，用于过滤和分组追踪记录，会传给所有子调用 |
-| `metadata` | 自定义元数据，值需要能被 JSON 序列化，会传给所有子调用 |
-| `callbacks` | 回调处理器，用于监控耗时、token 等 |
-| `run_name` | 这次调用在追踪记录里显示的名称 |
-| `max_concurrency` | `batch` 时的最大并行数 |
-| `recursion_limit` | 递归调用的最大次数，默认 25，主要对递归型的 Runnable 生效 |
-| `configurable` | 运行时可调的参数，也常用来放 `session_id` 之类的业务标识 |
-| `run_id` | 这次调用的唯一 ID，不传则自动生成 |
-
-### 传入 config
-
-```py title="config_basic.py"
-resp = model.invoke(
-    "你好",
-    config={
-        "run_name": "greeting",
-        "tags": ["demo", "greeting"],
-        "metadata": {"user_id": "u1"},
-    },
-)
-```
-
-config 会沿着调用链向下传递。对一条链设置的 `tags`，其中的提示词、模型、解析器都会继承，子调用还可以追加自己的标签。
-
-如果某组配置希望一直生效，用 `with_config` 绑定：
-
-```py title="with_config.py"
-tagged_model = model.with_config(tags=["chat"], run_name="chat_model")
-tagged_model.invoke("你好")  # 每次调用都自带标签和名称
-```
-
-### 运行时切换参数：configurable_fields
-
-把模型的某个参数声明为"可在调用时覆盖"：
-
-```py title="configurable_fields.py"
-from langchain_core.runnables import ConfigurableField
-
-configurable_model = model.configurable_fields(
-    temperature=ConfigurableField(
-        id="llm_temperature",
-        name="采样温度",
-        description="数值越大输出越发散",
-    )
-)
-
-# 默认参数
-configurable_model.invoke("写一句宣传口号")
-
-# 调用时覆盖
-configurable_model.invoke(
-    "写一句宣传口号",
-    config={"configurable": {"llm_temperature": 1.0}},
-)
-```
-
-### 运行时切换整个模型：configurable_alternatives
-
-```py title="configurable_alternatives.py"
-fast = ChatOpenAI(model="your-fast-model")    # 快速模型
-smart = ChatOpenAI(model="your-smart-model")  # 强力模型
-
-switchable = fast.configurable_alternatives(
-    ConfigurableField(id="tier"),
-    default_key="fast",
-    smart=smart,
-)
-
-switchable.invoke("你好")  # 使用 fast
-switchable.invoke("你好", config={"configurable": {"tier": "smart"}})  # 使用 smart
-```
-
-<Callout type="note" title="config 与普通参数怎么分工">
-- 构造 `ChatOpenAI(...)` 时传的，是模型自身的固定配置，如 `model`、`timeout`、`max_retries`。
-- 放进 `config` 的，是"这一次调用"的配置，如追踪标签、并发数、会话 ID。
-- `configurable_fields` 和 `configurable_alternatives` 把前者变成可以通过后者在调用时覆盖的参数。
-</Callout>
-
-## 记忆
-
-模型本身没有记忆，所谓记忆，是你在每次调用前决定"把哪些信息放进消息列表"。按生命周期分两类：
-
-- **短期记忆**：同一个会话内的对话历史。
-- **长期记忆**：跨会话保留的用户信息和偏好。
-
-### 短期记忆：自己维护消息列表
-
-最小实现：按会话 ID 保存历史，每轮调用前后读写。这里用 `RunnableLambda` 包一层，并从 config 里读取 `session_id`，正好把上一章的 `configurable` 用起来。
-
-```py title="memory_short.py"
-from collections import defaultdict
-from langchain.messages import SystemMessage, HumanMessage, AIMessage
-from langchain_core.messages import BaseMessage
-from langchain_core.runnables import RunnableConfig, RunnableLambda
-
-SYSTEM = SystemMessage("你是一个简洁的技术助手")
-histories: dict[str, list[BaseMessage]] = defaultdict(list)
-
-
-def chat(text: str, config: RunnableConfig) -> str:
-    session_id = config["configurable"]["session_id"]
-    history = histories[session_id]
-
-    history.append(HumanMessage(text))
-    reply = model.invoke([SYSTEM, *history])
-    history.append(AIMessage(reply.text))  # 只存文本，历史更干净
-    return reply.text
-
-
-chat_with_memory = RunnableLambda(chat)
-
-u1 = {"configurable": {"session_id": "u1"}}
-u2 = {"configurable": {"session_id": "u2"}}
-
-chat_with_memory.invoke("我叫小明", config=u1)
-print(chat_with_memory.invoke("我叫什么名字？", config=u1))  # 小明
-print(chat_with_memory.invoke("我叫什么名字？", config=u2))  # 不知道：会话之间互相隔离
-```
-
-<Callout type="note" title="函数的参数名必须叫 config">
-`RunnableLambda` 会检查函数签名：如果有名为 `config` 的参数，就把当前调用的 config 传进来。
-</Callout>
-
-<Callout type="note" title="LangChain 里还有现成的包装">
-`langchain_core.runnables.history` 里的 `RunnableWithMessageHistory` 可以包装任意 Runnable，自动读写会话历史，思路与上面一致。本文手写这一层，是为了把"读历史、追加消息、写回历史"的细节讲清楚。
-</Callout>
-
-### 历史太长：裁剪
-
-历史会一直增长，最终撑爆上下文窗口并拉高成本。最简单的做法是只把最近的消息发给模型，**完整历史仍然保存，只裁剪这一次发出去的那份**：
-
-```py title="memory_trim.py"
-from langchain_core.messages import trim_messages
-
-def window(history: list[BaseMessage]) -> list[BaseMessage]:
-    return trim_messages(
-        history,
-        strategy="last",    # 保留最近的消息
-        token_counter=len,  # 按"消息条数"计数
-        max_tokens=10,      # 最多保留 10 条
-        start_on="human",   # 裁剪后的第一条必须是用户消息，避免历史不合法
-    )
-
-# 在 chat 里改成：
-# reply = model.invoke([SYSTEM, *window(history)])
-```
-
-想按真实 token 数裁剪，把 `token_counter` 换成 `count_tokens_approximately`（来自 `langchain_core.messages.utils`），`max_tokens` 就表示 token 上限。
-
-### 历史太长：摘要
-
-裁剪会直接丢掉旧信息。更温和的做法，是把较早的对话压缩成一段摘要，只保留最近几轮原文：
-
-```py title="memory_summary.py"
-from langchain_core.messages import get_buffer_string
-
-summaries: dict[str, str] = {}
-
-
-def compress(session_id: str, keep: int = 4, threshold: int = 12) -> None:
-    history = histories[session_id]
-    if len(history) <= threshold:
-        return
-
-    old, recent = history[:-keep], history[-keep:]
-    result = model.invoke([
-        SystemMessage("把对话压缩成不超过 150 字的要点，保留人名、偏好和未完成的事项。"),
-        HumanMessage(
-            f"已有摘要：{summaries.get(session_id, '无')}\n\n"
-            f"新增对话：\n{get_buffer_string(old)}"
-        ),
-    ])
-    summaries[session_id] = result.text
-    histories[session_id] = recent
-
-
-def chat(text: str, config: RunnableConfig) -> str:
-    session_id = config["configurable"]["session_id"]
-    history = histories[session_id]
-    history.append(HumanMessage(text))
-
-    system_text = "你是一个简洁的技术助手"
-    if session_id in summaries:
-        system_text += f"\n\n此前对话摘要：{summaries[session_id]}"
-
-    reply = model.invoke([SystemMessage(system_text), *history])
-    history.append(AIMessage(reply.text))
-
-    compress(session_id)  # 每轮结束后检查是否需要压缩
-    return reply.text
-```
-
-| 策略 | 优点 | 缺点 |
-| --- | --- | --- |
-| 裁剪 | 实现简单，没有额外模型调用 | 早期信息直接丢失 |
-| 摘要 | 保留早期要点 | 多一次模型调用，摘要可能遗漏细节 |
-
-### 长期记忆：Store
-
-短期记忆随会话结束而失效。要让模型在下一次会话里仍然"认识"用户，需要把信息存到会话之外。LangGraph 提供的 Store 可以直接单独使用：
-
-- 记忆以 JSON 文档的形式保存。
-- 每条记忆归在一个 `namespace`（元组，类似文件夹）之下，并有一个 `key`（类似文件名）。
-
-```py title="store_basic.py"
-from langgraph.store.memory import InMemoryStore
-
-store = InMemoryStore()
-
-namespace = ("user_123", "facts")
-store.put(namespace, "fact-1", {"text": "喜欢用 Java 写后端"})
-
-item = store.get(namespace, "fact-1")
-print(item.value)  # {'text': '喜欢用 Java 写后端'}
-
-for it in store.search(namespace, limit=10):
-    print(it.key, it.value)
-```
-
-### 把 Store 接进对话
-
-完整流程是"读取记忆 → 注入提示词 → 回答 → 提取新记忆 → 写回"：
-
-<Steps>
-  <Step title="读取">按 user_id 从 Store 取出已有的记忆。</Step>
-  <Step title="注入">把记忆拼进 SystemMessage。</Step>
-  <Step title="回答">带着记忆调用模型。</Step>
-  <Step title="提取">用结构化输出，从用户这句话里提取值得长期保存的事实。</Step>
-  <Step title="写回">把提取出的事实写入 Store。</Step>
-</Steps>
-
-```py title="memory_long.py"
-import uuid
-from pydantic import BaseModel, Field
-from langchain.messages import SystemMessage, HumanMessage
-from langgraph.store.memory import InMemoryStore
-
-store = InMemoryStore()
-
-
-class Facts(BaseModel):
-    """从用户发言中提取的、值得长期记住的信息"""
-
-    facts: list[str] = Field(description="关于用户的稳定事实或偏好；没有则返回空列表")
-
-
-extractor = model.with_structured_output(Facts)
-
-
-def remember(user_id: str, user_text: str) -> None:
-    result = extractor.invoke([
-        SystemMessage("只提取用户明确说出的、长期有效的个人事实或偏好，不要推测。"),
-        HumanMessage(user_text),
-    ])
-    for fact in result.facts:
-        store.put((user_id, "facts"), str(uuid.uuid4()), {"text": fact})
-
-
-def recall(user_id: str) -> list[str]:
-    items = store.search((user_id, "facts"), limit=20)
-    return [item.value["text"] for item in items]
-
-
-def chat_long(user_id: str, text: str) -> str:
-    memories = recall(user_id)
-
-    system_text = "你是一个简洁的助手。"
-    if memories:
-        system_text += "\n已知的用户信息：\n" + "\n".join(f"- {m}" for m in memories)
-
-    reply = model.invoke([SystemMessage(system_text), HumanMessage(text)])
-    remember(user_id, text)  # 回答之后再写入，下一轮才会读到
-    return reply.text
-
-
-chat_long("user_123", "我是做前端的，最近在转学 Java 后端")
-print(chat_long("user_123", "给我推荐一个学习路线"))  # 回答会参考上一句的信息
-```
-
-### 记忆多了：语义检索
-
-记忆条目变多后，不能全部塞进提示词。给 Store 配上向量化函数，就可以按语义只取最相关的几条：
-
-```py title="store_semantic.py"
-from langchain_openai import OpenAIEmbeddings
-
-store = InMemoryStore(
-    index={
-        "embed": OpenAIEmbeddings(model="text-embedding-3-small"),
-        "dims": 1536,
-    }
-)
-
-# 配置了索引后，search 支持 query 参数
-items = store.search(("user_123", "facts"), query="他想学什么技术", limit=3)
-```
-
-<Callout type="warning" title="InMemoryStore 只适合学习和测试">
-`InMemoryStore` 把数据存在进程内存里，重启即丢失。生产环境请换成数据库支持的 Store，接口保持一致。
-</Callout>
-
-### 两种记忆对照
-
-| 对比项 | 短期记忆 | 长期记忆 |
-| --- | --- | --- |
-| 范围 | 单个会话 | 跨会话、跨设备 |
-| 保存的内容 | 完整的对话消息 | 提炼后的事实、偏好 |
-| 标识 | `session_id` | `user_id` 加 namespace |
-| 增长问题 | 历史过长，用裁剪或摘要解决 | 条目过多，用语义检索解决 |
-| 写入时机 | 每轮对话自动追加 | 需要自己决定何时提取、存什么 |
-
-## 流式输出
-
-流式输出让用户不必等完整回复，边生成边显示。
-
-### stream 与 astream
-
-```py title="stream_basic.py"
-for chunk in model.stream("用三句话解释什么是 Runnable"):
-    print(chunk.text, end="", flush=True)
-```
-
-每个 `chunk` 是 `AIMessageChunk`，`chunk.text` 是这一小段文字。异步写法：
-
-```py title="stream_async.py"
-import asyncio
-
-async def main():
-    async for chunk in model.astream("用三句话解释什么是 Runnable"):
-        print(chunk.text, end="", flush=True)
-
-asyncio.run(main())
-```
-
-### 拼接完整消息与 token 用量
-
-`AIMessageChunk` 可以直接用 `+` 累加，最终得到完整消息：
-
-```py title="stream_accumulate.py"
-full = None
-for chunk in model.stream("介绍一下 LangChain", stream_usage=True):
-    full = chunk if full is None else full + chunk
-    print(chunk.text, end="", flush=True)
-
-print()
-print(full.text)
-print(full.usage_metadata)
-```
-
-<Callout type="warning" title="兼容服务的用量统计">
-流式输出时，`ChatOpenAI` 只在使用官方服务时默认附带 token 用量；设置了 `base_url` 之后，需要显式传 `stream_usage=True`。如果服务端本身不返回用量，就拿不到。
-</Callout>
-
-### 链的流式输出
-
-链上调用 `stream`，会把流式能力一路传下去。接上 `StrOutputParser` 后，拿到的就是字符串片段：
-
-```py title="stream_chain.py"
-chain = prompt | model | StrOutputParser()
-
-for token in chain.stream({"role": "Java 面试官", "language": "中文", "limit": 100, "question": "说说 HashMap"}):
-    print(token, end="", flush=True)
-```
-
-想区分"提示词、模型、解析器"各阶段的事件，用 `astream_events`：
-
-```py title="stream_events.py"
-async def main():
-    async for event in chain.astream_events(
-        {"role": "Java 面试官", "language": "中文", "limit": 100, "question": "说说 HashMap"},
-        version="v2",
-    ):
-        if event["event"] == "on_chat_model_stream":
-            print(event["data"]["chunk"].text, end="", flush=True)
-
-asyncio.run(main())
-```
-
-### 流式输出与记忆结合
-
-流式调用结束后，要把完整回复写回历史。把它写成生成器最直观：
-
-```py title="stream_with_memory.py"
-def chat_stream(session_id: str, text: str):
-    history = histories[session_id]
-    history.append(HumanMessage(text))
-
-    parts: list[str] = []
-    for chunk in model.stream([SYSTEM, *history]):
-        parts.append(chunk.text)
-        yield chunk.text
-
-    history.append(AIMessage("".join(parts)))
-```
-
-<Callout type="warning" title="调用方中途停止消费">
-如果调用方没有把生成器消费完（例如用户点了"停止"），最后一行就不会执行，历史里会留下一条没有回复的用户消息。需要支持中断时，把写回历史的逻辑放进 `try ... finally`。
-</Callout>
-
-## 调用的拦截与扩展
-
-在模型调用前后加日志、脱敏、重试、限流，是实际项目里的常见需求。对直接使用 `ChatOpenAI` 的代码来说，可以用下面几种手段，覆盖了这类需求的大部分场景。
-
-| 目的 | 手段 |
-| --- | --- |
-| 监控耗时、token | 回调处理器 `BaseCallbackHandler` |
-| 调用前后处理数据 | `RunnableLambda` 加 `\|` 组合 |
-| 失败重试、备用模型 | `with_retry`、`with_fallbacks` |
-| 控制请求速率 | `InMemoryRateLimiter` |
-
-### 回调：只观察，不改数据
-
-```py title="callback.py"
-import time
-from langchain_core.callbacks import BaseCallbackHandler
-from langchain_core.outputs import LLMResult
-
-
-class TimingHandler(BaseCallbackHandler):
-    def __init__(self):
-        self.starts: dict = {}
-
-    def on_chat_model_start(self, serialized, messages, *, run_id, **kwargs):
-        self.starts[run_id] = time.perf_counter()
-
-    def on_llm_end(self, response: LLMResult, *, run_id, **kwargs):
-        cost = time.perf_counter() - self.starts.pop(run_id)
-        message = response.generations[0][0].message  # 聊天模型的结果带有 message
-        print(f"耗时 {cost:.2f}s，用量 {message.usage_metadata}")
-
-
-model.invoke("你好", config={"callbacks": [TimingHandler()]})
-```
-
-用 `run_id` 做字典的键，是为了在并发调用时，每次调用都能找到各自的开始时间。
-
-### 前后处理：RunnableLambda
-
-在调用模型之前脱敏，之后再做后处理，写成链即可：
-
-```py title="redact.py"
-import re
+```py title="runnable_demo.py"
 from langchain_core.runnables import RunnableLambda
-from langchain_core.output_parsers import StrOutputParser
 
-def redact_phone(text: str) -> str:
-    return re.sub(r"1[3-9]\d{9}", "[手机号]", text)
+add_one = RunnableLambda(lambda x: x + 1)
+double = RunnableLambda(lambda x: x * 2)
 
-safe_chain = RunnableLambda(redact_phone) | model | StrOutputParser()
-print(safe_chain.invoke("我的手机号是 13812345678，帮我写一封自我介绍邮件"))
+seq = add_one | double
+print(seq.invoke(1))        # 4
+print(seq.batch([1, 2, 3]))  # [4, 6, 8]
 ```
 
-### 重试与备用模型
+## 专题索引
 
-```py title="retry_fallback.py"
-backup = ChatOpenAI(model="your-backup-model")  # 换成你的备用模型
-
-reliable = model.with_retry(
-    stop_after_attempt=3,
-    wait_exponential_jitter=True,  # 指数退避，并加入随机抖动
-).with_fallbacks([backup])
-
-reliable.invoke("你好")
-```
-
-<Callout type="note" title="两层重试的区别">
-`ChatOpenAI(max_retries=...)` 是 SDK 层对网络错误和限流的重试。`with_retry` 是 Runnable 层的重试，可以指定要重试的异常类型，也能用在链上。`with_fallbacks` 则是在重试耗尽之后，换一个备用 Runnable 再试。
-</Callout>
-
-### 限流
-
-```py title="rate_limit.py"
-from langchain_core.rate_limiters import InMemoryRateLimiter
-
-limiter = InMemoryRateLimiter(
-    requests_per_second=0.5,  # 平均每 2 秒一次请求
-    check_every_n_seconds=0.1,
-    max_bucket_size=5,        # 允许的突发请求数
-)
-
-limited_model = ChatOpenAI(model="gpt-5.5", rate_limiter=limiter)
-```
-
-<Callout type="note" title="Agent 级别的中间件">
-LangChain 1.x 还有一套 Agent 中间件（`before_model`、`wrap_tool_call` 等钩子），它们挂在 `create_agent` 之上，不能用于直接调用的 `ChatOpenAI`，所以本文不展开。本章的几种手段，作用对象是单次模型调用或一条链。
-</Callout>
-
-## 能力地图
-
-| 需求 | 用哪个接口 |
+| 任务 | 相关笔记 |
 | --- | --- |
-| 调用模型，拿到完整回复 | `ChatOpenAI.invoke()`，返回 `AIMessage` |
-| 一次处理多条请求 | `batch()`，用 `config={"max_concurrency": n}` 限制并发 |
-| 统一各厂商的消息格式 | `SystemMessage`、`HumanMessage`、`AIMessage`、`ToolMessage` |
-| 写可复用、带变量的提示词 | `ChatPromptTemplate`、`MessagesPlaceholder` |
-| 用示例约束输出风格 | `FewShotChatMessagePromptTemplate` |
-| 提示词里注入时间、用户信息 | `prompt.partial(...)` 传可调用对象，或函数构造 `SystemMessage` |
-| 让模型按固定格式输出 | `with_structured_output(PydanticModel)` |
-| 让模型请求调用函数 | `@tool` 加 `bind_tools()`，底层机制见工具专文 |
-| 给调用打标签、命名、附带元数据 | config 的 `tags`、`metadata`、`run_name` |
-| 调用时切换温度等参数 | `configurable_fields` |
-| 调用时切换整个模型 | `configurable_alternatives` |
-| 多轮对话保持上下文 | 手动维护消息列表，`RunnableLambda` 从 config 读 `session_id` |
-| 历史过长 | `trim_messages` 裁剪，或调用模型做摘要 |
-| 跨会话记住用户 | `InMemoryStore` 的 `put`、`get`、`search` |
-| 记忆很多时只取相关的 | Store 配置向量索引，`search(query=...)` |
-| 逐字输出 | `stream`、`astream` |
-| 区分链上各阶段的流式事件 | `astream_events(version="v2")` |
-| 监控耗时和 token | `BaseCallbackHandler` 加 `config["callbacks"]` |
-| 调用前后处理数据 | `RunnableLambda` 加 `\|` 组合 |
-| 失败重试、切换备用模型 | `with_retry`、`with_fallbacks` |
-| 控制请求速率 | `InMemoryRateLimiter` |
+| 复用提示词、解析模型返回值 | [提示词模板与结构化输出](/blog/langchain-prompts) |
+| 按会话读取历史、保存偏好 | [会话历史与长期记忆](/blog/langchain-memory) |
+| 逐块接收文本、统计用量 | [流式输出与事件](/blog/langchain-streaming) |
+| 调整参数、记录耗时、处理重试 | [运行配置与回调](/blog/langchain-config) |
+| 接入外部工具 | [原生工具调用与 MCP](/blog/agent_01) |

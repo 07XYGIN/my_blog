@@ -1,216 +1,155 @@
 ---
-title: 'Agent项目复盘01: 基于langchain接入mcp'
-description: '为 Agent 接入 MCP 服务，以便调用其他厂商提供的工具'
-category: '复盘'
-tags: 'Agent,mcp,tool'
+title: 'LangGraph 接入本地和远程 MCP 工具'
+description: '让模型和 ToolNode 共用一份工具列表，通过 stdio 连接本地服务，并将工具结果与模型文本分别传给客户端。'
+category: 'Agent'
+tags: 'LangGraph,LangChain,MCP,工具调用'
 date: '2026-10-07'
-readTime: '7 分钟'
+readTime: '6 分钟'
 author: 'Gin'
+type: '复盘'
 IS_SHOW: TRUE
 ---
 
-关于原生mcp实现原理,移步至->[mcp-改变工具来源-保留调用循环](/blog/agent_01#mcp-%E6%94%B9%E5%8F%98%E5%B7%A5%E5%85%B7%E6%9D%A5%E6%BA%90-%E4%BF%9D%E7%95%99%E8%B0%83%E7%94%A8%E5%BE%AA%E7%8E%AF)。
+接入 MCP 后，模型能列出工具名称，执行节点却可能找不到对应工具。检查两个位置即可定位这类配置问题。`bind_tools` 决定模型能请求哪些工具，`ToolNode` 决定运行时能执行哪些工具。
 
+将本地函数和 MCP 工具合并一次，分别传给模型与执行节点。底层协议流程见 [MCP 工具发现与执行](/blog/agent_01#mcp-工具发现与执行)。
 
-## 安装依赖
+## 依赖与文件
+
+示例使用 Python 3.11+。`math_server.py`、`mcp_config.py` 和 `agent_main.py` 放在同一目录。模型需支持工具调用，环境变量为 `OPENAI_API_KEY` 和 `OPENAI_MODEL`。
+
 ~~~bash
-uv add "langchain[mcp]"
+uv add "langgraph>=1,<2" "langchain-openai>=1,<2" "langchain-mcp-adapters==0.3.2" "mcp>=1.23,<2"
 ~~~
 
+## 配置 MCP 服务
 
-已**高德地图mcp服务为例** [快速接入高德地图 MCP Server](https://lbs.amap.com/api/mcp-server/summary)。
+本地服务通过 stdio 提供加法工具。客户端启动子进程时使用当前 Python 解释器和脚本绝对路径。
 
-## 配置mcp服务
-~~~py
-mcp_server_config = {
-    "mcpServers": {
-        "weather": {"url": "https://mcp.amap.com/mcp?key=your_amap_key"}, #远程服务
-        "math": {
-            "command": "uv",
-            "args": ["run", "-m", "/path/to/math_server.py"], # 本地服务
-        },
-        # 其他服务配置
-    }
-}
+~~~python title="math_server.py"
+from mcp.server.fastmcp import FastMCP
 
+server = FastMCP("math")
 
-async def main():
-    async with MCPAdapter(mcp_server_config) as adapter:
-        tools = await adapter.list_tools()
-        return tools
+@server.tool()
+def add(a: int, b: int) -> int:
+    """返回两个整数的和。"""
+    return a + b
+
+if __name__ == "__main__":
+    server.run(transport="stdio")
 ~~~
 
-## 构建与编译图
-~~~py
-class AuraState(TypedDict):
-    messages: Annotated[list[BaseMessage], add_messages]
-    systemPrompt:BaseMessage
+`AMAP_MCP_URL` 为可选配置。按 [高德地图 MCP 接入说明](https://lbs.amap.com/api/mcp-server/summary) 获取完整服务地址，保存到环境变量。只使用本地工具时可省略。
 
-def AuraMainNodeFirst(state:AuraState):
-    """
-    first node 配置系统提示词
-    
-    """
-    with open(p,"r",encoding="utf-8") as f:
-        content = f.read()
-    return {
-        "systemPrompt": SystemMessage(content=content)
-    }
-
-def build_second_node(all_tools):
-    """
-    second node 构建llm服务 绑定tool
-
-
-    """
-    basicLLM = ChatOpenAI(
-        model=llm_name,
-        temperature=0.1,
-        api_key=llm_key,
-        base_url=baseurl,
-        timeout=30,
-        max_tokens=2000,
-    )
-    model_with_tools = basicLLM.bind_tools(all_tools)
-
-    async def AuraMainNodeSecond(state: AuraState):
-        llm_messages = [state["systemPrompt"]] + state["messages"]
-        ai_result = await model_with_tools.ainvoke(llm_messages)
-        return {"messages": [ai_result]}
-
-    return AuraMainNodeSecond
-
-_graph = None
-async def get_graph():
-    """
-    构建图
-    
-    """
-    global _graph
-    if _graph is None:
-        mcp_tool_list = await mcp_main()
-        all_tools = list(tools) + mcp_tool_list
-        print([t.name for t in all_tools])  # 调试:确认 MCP 工具确实加载进来了
-
-        b = StateGraph(AuraState)
-        b.add_node("first", AuraMainNodeFirst)
-        b.add_node("second", build_second_node(all_tools))
-        b.add_node("tools", ToolNode(all_tools))
-        b.add_edge(START, "first")
-        b.add_edge("first", "second")
-        b.add_conditional_edges("second", tools_condition, {"tools": "tools", END: END})
-        b.add_edge("tools", "second")
-        _graph = b.compile()
-    return _graph
-
-
-
-
-async def AuraRunAgent(inputs):
-    """
-    入口函数
-    
-    """
-    graph = await get_graph()
-    async for chunk, metadata in graph.astream(inputs, stream_mode="messages"):
-        node = metadata.get("langgraph_node")
-        if node == "second" and chunk.content:
-            yield f"data: {json.dumps({'type':'token','content':chunk.content}, ensure_ascii=False)}\n\n"
-        elif node == "tools":
-            yield f"data: {json.dumps({'type':'tool','name':chunk.name,'content':chunk.content}, ensure_ascii=False)}\n\n"
-    yield "data: [DONE]\n\n"
-~~~
-
-<Details title="展开查看完整代码">
-~~~py mcp_config.py
-import asyncio
-
-from langchain.mcp import MCPAdapter
-
-config = {
-    "mcpServers": {
-        "weather": {"url": "https://mcp.amap.com/mcp?key=your_amap_key"},
-    }
-}
-
-async def main():
-    async with MCPAdapter(config) as adapter:
-        tools = await adapter.list_tools()
-        return tools
-~~~
-
-~~~py agent_main.py
-from config import *
-from typing import TypedDict,Annotated
-from agent.tool.tool import tools
-from agent.tool.mcp_config import main as mcp_main
-from langchain_core.messages import BaseMessage, SystemMessage, AIMessage
-from langgraph.constants import START, END
-from langgraph.graph import StateGraph,add_messages
-from langchain_openai import ChatOpenAI
-from langgraph.prebuilt import ToolNode, tools_condition
+~~~python title="mcp_config.py"
+import os
+import sys
 from pathlib import Path
-import json
-p = Path(__file__).resolve().parent / "docs" / "systemprompt.md"
+from langchain_mcp_adapters.client import MultiServerMCPClient
 
-class AuraState(TypedDict):
-    messages: Annotated[list[BaseMessage], add_messages]
-    systemPrompt:BaseMessage
-
-def AuraMainNodeFirst(state:AuraState):
-    with open(p,"r",encoding="utf-8") as f:
-        content = f.read()
-    return {
-        "systemPrompt": SystemMessage(content=content)
+def create_client():
+    services = {
+        "math": {
+            "transport": "stdio",
+            "command": sys.executable,
+            "args": [str(Path(__file__).with_name("math_server.py"))],
+        }
     }
-
-def build_second_node(all_tools):
-    basicLLM = ChatOpenAI(
-        model=llm_name,
-        temperature=0.1,
-        api_key=llm_key,
-        base_url="https://hk.ergouzi.life/v1",
-        timeout=30,
-        max_tokens=2000,
-    )
-    model_with_tools = basicLLM.bind_tools(all_tools)
-
-    async def AuraMainNodeSecond(state: AuraState):
-        llm_messages = [state["systemPrompt"]] + state["messages"]
-        ai_result = await model_with_tools.ainvoke(llm_messages)
-        return {"messages": [ai_result]}
-
-    return AuraMainNodeSecond
-
-_graph = None
-
-async def get_graph():
-    global _graph
-    if _graph is None:
-        mcp_tool_list = await mcp_main()
-        all_tools = list(tools) + mcp_tool_list
-        print([t.name for t in all_tools])  # 调试:确认 MCP 工具确实加载进来了
-
-        b = StateGraph(AuraState)
-        b.add_node("first", AuraMainNodeFirst)
-        b.add_node("second", build_second_node(all_tools))
-        b.add_node("tools", ToolNode(all_tools))
-        b.add_edge(START, "first")
-        b.add_edge("first", "second")
-        b.add_conditional_edges("second", tools_condition, {"tools": "tools", END: END})
-        b.add_edge("tools", "second")
-        _graph = b.compile()
-    return _graph
-
-async def AuraRunAgent(inputs):
-    graph = await get_graph()
-    async for chunk, metadata in graph.astream(inputs, stream_mode="messages"):
-        node = metadata.get("langgraph_node")
-        if node == "second" and chunk.content:
-            yield f"data: {json.dumps({'type':'token','content':chunk.content}, ensure_ascii=False)}\n\n"
-        elif node == "tools":
-            yield f"data: {json.dumps({'type':'tool','name':chunk.name,'content':chunk.content}, ensure_ascii=False)}\n\n"
-    yield "data: [DONE]\n\n"
+    if url := os.environ.get("AMAP_MCP_URL"):
+        services["amap"] = {"transport": "streamable_http", "url": url}
+    return MultiServerMCPClient(services, tool_name_prefix=True)
 ~~~
 
-</Details>
+`tool_name_prefix=True` 为不同服务的工具添加名称前缀。工具名称最终以 `get_tools()` 返回的 `name` 为准。排查时记录工具名即可，避免输出带访问密钥的服务地址。
+
+## 编译工具调用图
+
+`agent_main.py` 中的 `build_graph` 依次加载工具、检查重名、绑定模型并注册执行节点。应用中已有的本地工具通过 `local_tools` 传入。可选的 `systemprompt.md` 与入口文件同级。
+
+~~~python title="agent_main.py" showLineNumbers
+import asyncio
+import json
+import os
+from pathlib import Path
+
+from langchain_core.messages import SystemMessage
+from langchain_openai import ChatOpenAI
+from langgraph.graph import END, START, MessagesState, StateGraph
+from langgraph.prebuilt import ToolNode, tools_condition
+from mcp_config import create_client
+
+async def build_graph(local_tools=(), checkpointer=None):
+    client = create_client()
+    tools = [*local_tools, *await client.get_tools()]
+    names = [tool.name for tool in tools]
+    if not names or len(set(names)) != len(names):
+        raise ValueError("工具列表为空或工具名称重复")
+
+    prompt = Path(__file__).with_name("systemprompt.md")
+    instructions = prompt.read_text(encoding="utf-8") if prompt.exists() else "使用工具计算算术题。"
+    model = ChatOpenAI(
+        model=os.environ["OPENAI_MODEL"],
+        api_key=os.environ["OPENAI_API_KEY"],
+        base_url=os.environ.get("OPENAI_BASE_URL"),
+        temperature=0.1,
+        timeout=30,
+    ).bind_tools(tools)
+
+    async def respond(state: MessagesState):
+        messages = [SystemMessage(content=instructions), *state["messages"]]
+        return {"messages": [await model.ainvoke(messages)]}
+
+    builder = StateGraph(MessagesState)
+    builder.add_node("respond", respond)
+    builder.add_node("tools", ToolNode(tools))
+    builder.add_edge(START, "respond")
+    builder.add_conditional_edges("respond", tools_condition, {"tools": "tools", END: END})
+    builder.add_edge("tools", "respond")
+    return builder.compile(checkpointer=checkpointer)
+~~~
+
+模型消息包含工具调用时，`tools_condition` 转向 `tools`。工具结果加入消息列表后，再进入 `respond`。没有工具请求时进入 `END`。
+
+## 分开发送文本和工具结果
+
+继续将以下代码追加到 `agent_main.py`。`messages` 提供模型增量，`updates` 提供工具节点完成后的状态更新。分别读取两种事件可以避免把工具输出拼进模型正文。
+
+~~~python title="agent_main.py · 事件输出"
+async def stream_reply(graph, text, config=None):
+    inputs = {"messages": [("user", text)]}
+    async for mode, data in graph.astream(
+        inputs, config=config, stream_mode=["messages", "updates"]
+    ):
+        if mode == "messages":
+            chunk, metadata = data
+            if metadata.get("langgraph_node") == "respond" and chunk.text:
+                payload = {"type": "token", "content": chunk.text}
+                yield "data: " + json.dumps(payload, ensure_ascii=False) + "\n\n"
+        elif mode == "updates" and "tools" in data:
+            for message in data["tools"]["messages"]:
+                payload = {"type": "tool", "name": message.name, "content": message.content}
+                yield "data: " + json.dumps(payload, ensure_ascii=False) + "\n\n"
+    yield "data: [DONE]\n\n"
+
+async def main():
+    graph = await build_graph()
+    async for event in stream_reply(graph, "调用加法工具计算 17 加 25"):
+        print(event, end="")
+
+if __name__ == "__main__":
+    asyncio.run(main())
+~~~
+
+## 验证与排查
+
+运行 `uv run python agent_main.py`。当模型选择加法工具时，工具事件应包含计算结果 42，随后输出模型回复和结束标记。
+
+| 现象 | 核对位置 |
+| --- | --- |
+| 工具发现失败 | Python 解释器、脚本路径、远端地址和传输方式 |
+| 模型请求了不存在的工具 | 比较 `bind_tools` 与 `ToolNode` 的名称列表，包含服务前缀 |
+| 有工具结果但没有最终回答 | 检查 `tools → respond` 的边和工具消息是否写回状态 |
+| 重启后会话丢失 | [为图配置 PostgreSQL 检查点](/blog/agent-02) |
+
+示例直接打印工具结果。面向客户端的接口应按工具筛选允许返回的字段。

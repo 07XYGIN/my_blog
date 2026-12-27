@@ -1,27 +1,46 @@
-import "server-only";
+import 'server-only';
 
-import { readFile, readdir } from "node:fs/promises";
-import path from "node:path";
-import { isVisibilityLine, parseContentVisibility } from "@/lib/content-visibility";
-import { headingsFromSource, stripMdxForSearch, tocFromSource, type TocItem } from "@/lib/mdx-content";
-import type { Post } from "@/lib/post-types";
+import { readFile, readdir } from 'node:fs/promises';
+import path from 'node:path';
+import { postTypes, readContentType } from '@/lib/content-catalog';
+import { isVisibilityLine, parseContentVisibility } from '@/lib/content-visibility';
+import {
+  headingsFromSource,
+  stripMdxForSearch,
+  tocFromSource,
+  type TocItem,
+} from '@/lib/mdx-content';
+import type { Post } from '@/lib/post-types';
 
 export type PostDocument = Post & { source: string; toc: TocItem[] };
-export type SearchDocument = Post & { headings: string[]; text: string; preview: string };
+export type SearchDocument = Post & {
+  headings: string[];
+  text: string;
+  preview: string;
+};
 
-const docsDirectory = path.join(process.cwd(), "docs");
+const docsDirectory = path.join(process.cwd(), 'docs');
 
 function parseFrontmatter(file: string) {
   const match = file.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n([\s\S]*)$/);
-  if (!match) throw new Error("MDX 文件缺少 frontmatter");
+  if (!match) throw new Error('MDX 文件缺少 frontmatter');
 
   const { isShown, source } = parseContentVisibility(match[1], match[2]);
 
   const metadata = Object.fromEntries(
-    match[1].split(/\r?\n/).filter((line) => line && !isVisibilityLine(line)).map((line) => {
-      const separator = line.indexOf(":");
-      return [line.slice(0, separator).trim(), line.slice(separator + 1).trim().replace(/^['"]|['"]$/g, "")];
-    }),
+    match[1]
+      .split(/\r?\n/)
+      .filter((line) => line && !isVisibilityLine(line))
+      .map((line) => {
+        const separator = line.indexOf(':');
+        return [
+          line.slice(0, separator).trim(),
+          line
+            .slice(separator + 1)
+            .trim()
+            .replace(/^['"]|['"]$/g, ''),
+        ];
+      })
   );
 
   return { isShown, metadata, source };
@@ -29,19 +48,21 @@ function parseFrontmatter(file: string) {
 
 async function getMdxFiles(directory = docsDirectory): Promise<string[]> {
   const entries = await readdir(directory, { withFileTypes: true });
-  const files = await Promise.all(entries.map(async (entry) => {
-    const entryPath = path.join(directory, entry.name);
-    if (entry.isDirectory()) {
-      if (directory === docsDirectory && entry.name === "code") return [];
-      return getMdxFiles(entryPath);
-    }
-    return entry.isFile() && entry.name.endsWith(".mdx") ? [entryPath] : [];
-  }));
+  const files = await Promise.all(
+    entries.map(async (entry) => {
+      const entryPath = path.join(directory, entry.name);
+      if (entry.isDirectory()) {
+        if (directory === docsDirectory && entry.name === 'code') return [];
+        return getMdxFiles(entryPath);
+      }
+      return entry.isFile() && entry.name.endsWith('.mdx') ? [entryPath] : [];
+    })
+  );
   return files.flat();
 }
 
 function slugFromFile(file: string) {
-  return path.basename(file, ".mdx");
+  return path.basename(file, '.mdx');
 }
 
 function toPost(slug: string, metadata: Record<string, string>): Post {
@@ -52,7 +73,11 @@ function toPost(slug: string, metadata: Record<string, string>): Post {
     title: metadata.title,
     description: metadata.description,
     category,
-    tags: metadata.tags.split(",").map((tag) => tag.trim()).filter(Boolean),
+    type: readContentType(metadata.type ?? '知识笔记', postTypes, slug),
+    tags: metadata.tags
+      .split(',')
+      .map((tag) => tag.trim())
+      .filter(Boolean),
     date: metadata.date,
     readTime: metadata.readTime,
     author: metadata.author,
@@ -61,11 +86,13 @@ function toPost(slug: string, metadata: Record<string, string>): Post {
 
 export async function getPosts(): Promise<Post[]> {
   const files = await getMdxFiles();
-  const posts = await Promise.all(files.map(async (file) => {
-    const raw = await readFile(file, "utf8");
-    const { isShown, metadata } = parseFrontmatter(raw);
-    return isShown ? toPost(slugFromFile(file), metadata) : null;
-  })).then((items) => items.filter((post): post is Post => post !== null));
+  const posts = await Promise.all(
+    files.map(async (file) => {
+      const raw = await readFile(file, 'utf8');
+      const { isShown, metadata } = parseFrontmatter(raw);
+      return isShown ? toPost(slugFromFile(file), metadata) : null;
+    })
+  ).then((items) => items.filter((post): post is Post => post !== null));
   const slugs = new Set<string>();
   for (const post of posts) {
     if (slugs.has(post.slug)) throw new Error(`MDX 文件名重复，无法生成唯一文章地址：${post.slug}`);
@@ -78,7 +105,7 @@ export async function getPost(slug: string): Promise<PostDocument | null> {
   try {
     const file = (await getMdxFiles()).find((candidate) => slugFromFile(candidate) === slug);
     if (!file) return null;
-    const raw = await readFile(file, "utf8");
+    const raw = await readFile(file, 'utf8');
     const { isShown, metadata, source } = parseFrontmatter(raw);
     if (!isShown) return null;
     const toc = tocFromSource(source);
@@ -90,19 +117,21 @@ export async function getPost(slug: string): Promise<PostDocument | null> {
 
 export async function getSearchDocuments(): Promise<SearchDocument[]> {
   const files = await getMdxFiles();
-  const documents = await Promise.all(files.map(async (file) => {
-    const raw = await readFile(file, "utf8");
-    const { isShown, metadata, source } = parseFrontmatter(raw);
-    if (!isShown) return null;
-    const post = toPost(slugFromFile(file), metadata);
-    const text = stripMdxForSearch(source);
-    return {
-      ...post,
-      headings: headingsFromSource(source),
-      text,
-      preview: text.slice(0, 180),
-    };
-  })).then((items) => items.filter((document): document is SearchDocument => document !== null));
+  const documents = await Promise.all(
+    files.map(async (file) => {
+      const raw = await readFile(file, 'utf8');
+      const { isShown, metadata, source } = parseFrontmatter(raw);
+      if (!isShown) return null;
+      const post = toPost(slugFromFile(file), metadata);
+      const text = stripMdxForSearch(source);
+      return {
+        ...post,
+        headings: headingsFromSource(source),
+        text,
+        preview: text.slice(0, 180),
+      };
+    })
+  ).then((items) => items.filter((document): document is SearchDocument => document !== null));
 
   return documents.sort((a, b) => b.date.localeCompare(a.date));
 }

@@ -1,17 +1,20 @@
 ---
-title: '用 Rich 格式化终端输出'
-description: '给终端信息设置文字颜色、背景色和对齐，并避免动态文本被意外解析成标记。'
+title: 'Rich 终端样式与对齐'
+description: '设置字体颜色、背景和对齐方式，按原样输出带方括号的文本。'
 language: 'python'
 tags: 'Python,Rich,终端'
 date: '2026-08-10'
+type: '代码片段'
 IS_SHOW: TRUE
 ---
 
 ```python title="rich_output.py" showLineNumbers
+from rich.console import Console
+
 console = Console() # 统一控制终端输出，标记语法只影响显示
 console.print("这是一条信息", style="bold blue")
-console.print("这是 RGB 文字颜色", style="rgb(0, 255, 0)")
-console.print("这是背景颜色", style="black on rgb(0, 255, 0)")
+console.print("这是 RGB 文字颜色", style="rgb(0,255,0)")
+console.print("这是背景颜色", style="black on rgb(0,255,0)")
 console.print("对齐示例", style="bold red", justify="center")
 
 user_text = "[这是原始输入]"
@@ -20,23 +23,26 @@ console.print(user_text, markup=False)
 
 ## 安装与样式
 
-适用 Python 3.10+，需要 Rich。
-
 ```powershell title="安装 Rich" showLineNumbers
 uv add rich
 ```
 
-`Console` 管理终端输出；`style` 是 Rich 的样式字符串，不是 CSS。空格可以组合字重、前景色和背景色。
+`Console.print` 通过 `style` 指定样式，多项属性用空格分隔。`rgb()` 内的分量用逗号分隔，逗号后不加空格。
 
 | 写法 | 效果 |
 | --- | --- |
 | `bold blue` | 加粗蓝字 |
-| `rgb(0, 255, 0)` | RGB 文字颜色 |
-| `on rgb(0, 255, 0)` | RGB 背景颜色 |
+| `rgb(0,255,0)` | RGB 文字颜色 |
+| `on rgb(0,255,0)` | RGB 背景颜色 |
 | `black on white` | 白底黑字 |
 
-## 对齐与动态文本
+## 对齐与纯文本
 
-`justify` 支持 `left`、`center`、`right`、`full`。实际显示效果取决于终端宽度与颜色支持，终端输出的样式也不会自动成为日志文件的格式。
+| 参数 | 作用 |
+| --- | --- |
+| `justify="left"` / `"right"` | 左对齐或右对齐 |
+| `justify="center"` | 居中 |
+| `justify="full"` | 两端对齐 |
+| `markup=False` | 原样显示 `[bold]` 等标记 |
 
-`console.print` 默认会解释 Rich 标记，例如 `[bold]文本[/bold]`。显示用户输入或其他原始文本时，按需要设置 `markup=False`，避免方括号内容被当成样式标记。
+显示宽度和颜色取决于当前终端。

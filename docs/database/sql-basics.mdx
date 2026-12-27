@@ -1,17 +1,18 @@
 ---
-title: '数据库公共知识'
-description: '系统梳理 SQL 分类、表结构、增删改查、约束、索引、事务、类型与函数。'
+title: 'SQL 表结构、查询与事务'
+description: '从用户表的增删改查到部门和员工的多表连接，用示例验证约束、联合索引和事务的作用。'
 category: '数据库'
 tags: 'SQL,数据库,事务'
 date: '2026-07-14'
-readTime: '9 分钟'
+readTime: '8 分钟'
 author: 'Gin'
+type: '知识笔记'
 IS_SHOW: TRUE
 ---
 
-以下示例以 MySQL 8.0.16+ 与 PostgreSQL 13+ 共有的语法为主。数据库管理、类型与特有函数见 [MySQL 与 PostgreSQL：常用语法差异](/blog/mysql-postgresql)。各小节用于独立查阅，涉及同名表时应使用自己的练习数据库。
+示例适用于 MySQL 8.0.16+ 和 PostgreSQL 13+。在空的练习库中依次创建 `users`、`departments`、`employees` 和 `accounts` 四张表。
 
-## 1. SQL 语句分类
+## SQL 语句分类
 
 | 类型 | 说明 | 常见语句 |
 | ---- | ---- | -------- |
@@ -21,9 +22,9 @@ IS_SHOW: TRUE
 | DCL | 管理访问权限 | `GRANT`、`REVOKE` |
 | TCL | 管理事务 | `BEGIN`、`COMMIT`、`ROLLBACK` |
 
----
+## 表结构与数据类型
 
-## 2. DDL：表结构操作
+`users` 使用手动指定的整数主键。`username` 必填，`email` 可为空，`created_at` 默认取当前时间。
 
 ```sql
 -- 创建表
@@ -39,16 +40,23 @@ ALTER TABLE users ADD COLUMN status VARCHAR(20) DEFAULT 'active';
 
 -- 删除字段
 ALTER TABLE users DROP COLUMN status;
-
 ```
 
-需要清理练习表时再执行 `DROP TABLE IF EXISTS users;`。`DROP TABLE` 删除表结构和数据，不要在后续查询仍需使用该表时执行。
+两条 `ALTER TABLE` 演示添加和移除临时列。清理练习表可执行 `DROP TABLE IF EXISTS users;`，该操作会同时删除表结构和数据。
 
-自增主键、表注释、字符集、分区等语法在不同数据库中差异较大，见[差异参考](/blog/mysql-postgresql#建表-主键与注释)。
+| 用途 | 类型 | 示例 |
+| --- | --- | --- |
+| 整数 | `SMALLINT`、`INT`、`BIGINT` | 主键、数量 |
+| 精确小数 | `DECIMAL(p, s)`、`NUMERIC(p, s)` | `DECIMAL(10, 2)` 共 10 位，其中小数 2 位 |
+| 近似数 | `REAL`、`FLOAT`、双精度浮点类型 | 测量值 |
+| 文本 | `CHAR(n)`、`VARCHAR(n)`、`TEXT` | 定长编码、变长名称、正文 |
+| 日期与时间 | `DATE`、`TIME`、`TIMESTAMP` | 日期、时间、创建时间 |
 
----
+自增主键、注释和时区处理见 [MySQL 与 PostgreSQL 的建表语法](/blog/mysql-postgresql#建表-主键与注释)。
 
-## 3. DML：增删改
+## 插入、更新与删除
+
+先插入三条记录，再修改 Alice 的邮箱并删除 Charlie。示例结束后表中剩两行，主键分别为 1 和 2。
 
 ```sql
 -- 插入一条数据
@@ -61,19 +69,21 @@ VALUES
     (2, 'bob', 'bob@example.com'),
     (3, 'charlie', 'charlie@example.com');
 
--- 更新数据：一定要确认 WHERE 条件，避免全表更新
+-- 修改 Alice 的邮箱
 UPDATE users
 SET email = 'new_email@example.com'
-WHERE username = 'alice';
+WHERE id = 1;
 
--- 删除数据：一定要确认 WHERE 条件，避免全表删除
+-- 删除 Charlie
 DELETE FROM users
-WHERE username = 'charlie';
+WHERE id = 3;
 ```
 
----
+省略 `WHERE` 会更新或删除整张表中的记录。执行前可以用相同条件查询受影响的主键。
 
-## 4. DQL：查询
+## 条件查询与分页
+
+`WHERE` 在分组前过滤行，`HAVING` 在分组后过滤组。例如 `HAVING COUNT(*) > 1` 只保留出现多次的用户名。
 
 ```sql
 -- 查询所有列
@@ -108,22 +118,18 @@ SELECT *
 FROM users
 ORDER BY created_at DESC, id ASC;
 
--- 分页：MySQL 和 PostgreSQL 都支持 LIMIT (页大小) + OFFSET (偏移量)
--- 页大小：返回的条数
--- 偏移量：从第几条数据返回
+-- 按主键排序，每页 10 条，取第 3 页
 SELECT *
 FROM users
 ORDER BY id
 LIMIT 10 OFFSET 20;
--- 每页十条数据，返回第3页数据
--- 条数计算公式：偏移量 = (页码 - 1) * 页大小
 ```
 
-页码从 1 开始时，偏移量为 `(page - 1) * pageSize`。分页必须配合稳定排序；排序列可能重复时追加主键，避免翻页结果漂移。大偏移量会增加扫描成本，可以考虑按上一页末尾的排序键继续查询。
+分页偏移量为 `(页码 - 1) × 每页条数`。`LIMIT 10 OFFSET 20` 跳过前 20 条，当前样本返回空结果。按时间排序时追加主键可确定同一时间内的先后顺序。深分页可改用上一页最后一个排序键继续查找。
 
-条件中 `AND` 的优先级高于 `OR`，用括号写清分组。`NULL` 表示未知值，用 `IS NULL` / `IS NOT NULL` 判断，不能用 `= NULL`。
+### 条件与通配符
 
-`LIKE` 常用通配符：
+`AND` 优先于 `OR`。混合条件用括号标明分组，空值用 `IS NULL` 和 `IS NOT NULL` 判断。`LIKE` 中的 `%` 匹配任意长度的字符串，`_` 匹配单个字符。
 
 | 写法 | 含义 |
 | ---- | ---- |
@@ -132,11 +138,7 @@ LIMIT 10 OFFSET 20;
 | `'%a%'` | 包含 `a` |
 | `'_a%'` | 第二个字符是 `a` |
 
----
-
-## 5. 约束
-
-约束用于限制表中的数据，保证数据的正确性、有效性和完整性。
+## 约束
 
 | 约束 | 概述 | 关键字 |
 | ---- | ---- | ------ |
@@ -163,13 +165,17 @@ CREATE TABLE employees (
 );
 ```
 
-删除外键或约束的语法在 MySQL 和 PostgreSQL 中不完全一致，见[约束变更](/blog/mysql-postgresql#外键与约束变更)。`CHECK` 对结果为未知值的表达式通常不会判定违规，因此禁止空值仍需单独声明 `NOT NULL`。`UNIQUE` 也不能代替 `NOT NULL`。
+`CHECK (salary >= 0)` 拒绝负数，`NOT NULL` 拒绝空值。仅有 `CHECK` 时，表达式可能因空值返回未知，仍能通过检查。修改外键见 [外键与约束变更](/blog/mysql-postgresql#外键与约束变更)。
 
----
+## 多表连接
 
-## 6. 多表查询
+研发部有一名员工，财务部暂时没有员工。以员工表为左表时，可以通过返回行数区分三种连接。
 
-推荐使用显式 `JOIN`，可读性更好，也更容易维护。
+~~~sql
+INSERT INTO departments (id, name) VALUES (1, '研发部'), (2, '财务部');
+INSERT INTO employees (id, department_id, name, salary)
+VALUES (1, 1, 'Alice', 8000.00);
+~~~
 
 ```sql
 -- 内连接：只返回两张表都匹配的数据
@@ -188,7 +194,9 @@ FROM employees e
 RIGHT JOIN departments d ON e.department_id = d.id;
 ```
 
-隐式连接也能使用，但容易产生笛卡尔积：
+`INNER JOIN` 和 `LEFT JOIN` 都只返回 Alice。`RIGHT JOIN` 还会返回财务部，该行员工 ID 和姓名均为 `NULL`。
+
+逗号连接也可表示内连接，关联条件写在 `WHERE` 中。漏写该条件会得到两表的笛卡尔积。
 
 ```sql
 SELECT *
@@ -196,41 +204,27 @@ FROM departments d, employees e
 WHERE d.id = e.department_id; -- 隐式内连接，缺少关联条件会产生笛卡尔积
 ```
 
----
-
-## 7. 索引
-
-索引用于提升查询性能，常见场景包括 `WHERE`、`JOIN`、`ORDER BY`、`GROUP BY` 中频繁使用的字段。
+## 联合索引
 
 ```sql
 -- 多列索引
 CREATE INDEX idx_users_name_created_at ON users(username, created_at);
 ```
 
-本例的 `email` 已有唯一约束，通常不再建立同列普通索引。多列索引的顺序由查询的等值过滤、范围过滤和排序方式共同决定，不能只按“区分度最高的列放第一位”机械选择。使用 `EXPLAIN` 核对实际计划；索引也会增加存储和写入维护成本。
+用 `EXPLAIN` 比较按用户名和时间查询、仅按时间查询时的访问方式。
 
-示例：索引 `(username, created_at)` 可以优化：
+~~~sql
+EXPLAIN SELECT id FROM users WHERE username = 'alice';
 
-```sql
-WHERE username = 'alice' -- 使用联合索引的最左列
+EXPLAIN SELECT id FROM users
+WHERE username = 'alice' AND created_at >= '2024-01-01';
 
-WHERE username = 'alice'
-  AND created_at >= '2024-01-01'
-```
+EXPLAIN SELECT id FROM users WHERE created_at >= '2024-01-01';
+~~~
 
-但通常不能很好优化只按第二列过滤的查询：
+前两条查询都指定了索引首列。第三条缺少用户名条件，索引利用方式可能不同。小表即使存在合适的索引，优化器也可能选择全表扫描。`email` 已有唯一约束，重复建同列索引还会增加写入成本。
 
-```sql
-WHERE created_at >= '2024-01-01' -- 未包含最左列，需通过 EXPLAIN 确认访问方式
-```
-
----
-
-## 8. 事务
-
-事务让一组数据修改可以作为整体提交或回滚。应用需要检查执行结果，并在失败时回滚；开启事务本身不会自动处理业务约束或所有数据库错误。
-
-ACID：
+## 事务
 
 | 特性 | 说明 |
 | ---- | ---- |
@@ -238,6 +232,8 @@ ACID：
 | Consistency 一致性 | 事务应维持约束与业务不变量，依赖正确的约束和应用逻辑 |
 | Isolation 隔离性 | 并发事务之间的数据可见性由隔离级别决定 |
 | Durability 持久性 | 事务提交后，修改会被持久保存 |
+
+下面的两次更新将账户 1 的余额从 500 调整为 400，账户 2 从 100 调整为 200。
 
 ```sql
 CREATE TABLE accounts (
@@ -247,45 +243,18 @@ CREATE TABLE accounts (
 INSERT INTO accounts (id, balance) VALUES (1, 500.00), (2, 100.00);
 
 BEGIN;
--- 两次扣款和入账处于同一事务；任一步失败应由调用方执行 ROLLBACK
+-- 扣款与入账处于同一事务
 UPDATE accounts SET balance = balance - 100.00 WHERE id = 1;
 UPDATE accounts SET balance = balance + 100.00 WHERE id = 2;
 COMMIT;
 ```
 
-这个示例假设两行存在且金额固定。真实转账还要检查受影响行数、余额、并发访问与重复请求。若执行失败，应在 `COMMIT` 前改为 `ROLLBACK`；提交以后再执行 `ROLLBACK` 不能撤销已经提交的修改。
+示例假设两行均存在且更新成功。实际业务还需检查余额、受影响行数、并发更新和重复请求。任一步失败时，在提交前执行 `ROLLBACK`。已提交的修改无法通过后续回滚撤销。
 
-MySQL 需使用支持事务的存储引擎（通常为 InnoDB），且许多 DDL 会隐式提交。PostgreSQL 中事务里的语句报错通常会使该事务进入失败状态，需要回滚，或者用预先建立的保存点恢复。不要假定不同数据库对每种错误的处理都相同。
+- MySQL 需使用支持事务的存储引擎，例如 InnoDB。许多 DDL 语句会隐式提交。
+- PostgreSQL 事务中的语句报错后，通常需要回滚整个事务，或回滚到预先设置的保存点。
 
----
-
-## 9. 常见数据类型
-
-具体范围、存储大小和别名在不同数据库中会有差异，下面记录通用理解。
-
-### 9.1 数字类型
-
-- `INTEGER` / `INT`：整数。
-- `BIGINT`：大整数。
-- `SMALLINT`：小范围整数。
-- `DECIMAL(precision, scale)` / `NUMERIC(precision, scale)`：精确小数，适合金额等场景。
-- `REAL` / `FLOAT` / `DOUBLE`：浮点数，适合近似计算。
-
-### 9.2 字符串类型
-
-- `CHAR(n)`：定长字符串。
-- `VARCHAR(n)`：变长字符串。
-- `TEXT`：长文本。
-
-### 9.3 日期和时间类型
-
-- `DATE`：日期，常见格式为 `YYYY-MM-DD`。
-- `TIME`：时间，常见格式为 `HH:MM:SS`。
-- `TIMESTAMP`：日期和时间。
-
----
-
-## 10. 常见函数
+## 字符串、数值与日期函数
 
 ```sql
 SELECT
@@ -299,7 +268,7 @@ SELECT
     FLOOR(1.8),                      -- 向下取整
     MOD(10, 3),                      -- 取模
     ROUND(1.2345, 2),                -- 四舍五入并保留 2 位小数
-    CURRENT_TIMESTAMP;               -- 当前时间 YYYY-MM-DD HH:mm:ss
+    CURRENT_TIMESTAMP;               -- 当前时间
 ```
 
-随机数函数存在差异：MySQL 使用 `RAND()`，PostgreSQL 使用 `RANDOM()`。
+随机数函数在 MySQL 中为 `RAND()`，在 PostgreSQL 中为 `random()`。

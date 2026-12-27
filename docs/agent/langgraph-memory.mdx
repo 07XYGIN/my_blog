@@ -1,0 +1,286 @@
+---
+title: 'LangGraph 检查点与长期记忆'
+description: '按 thread_id 读取、更新与回放状态快照，通过 Store 跨会话保存偏好。'
+category: 'Agent'
+tags: 'LangGraph,Memory,PostgreSQL,Store,Checkpointer'
+date: '2026-08-10'
+readTime: '8 分钟'
+author: 'Gin'
+type: '知识笔记'
+IS_SHOW: TRUE
+---
+
+[LangGraph](/blog/langgraph) 使用 checkpointer 保存单个线程的状态快照，使用 Store 读写跨会话数据。
+
+| 对比项 | checkpointer | Store |
+| --- | --- | --- |
+| 保存什么 | 图的状态快照 | 应用写入的 JSON 文档 |
+| 作用范围 | 单个 `thread_id` | 跨会话，按 namespace 组织 |
+| 谁来读写 | 框架自动 | 节点调用 `put` 和 `search` |
+
+## 按线程保存状态
+
+编译时传入 `InMemorySaver`，调用时设置 `configurable.thread_id`。同一线程的后续请求只需提交新增消息，`MessagesState` 负责合并历史。
+
+```py title="checkpointer.py"
+from langgraph.graph import StateGraph, START, END
+
+from langgraph.graph import MessagesState
+from langgraph.checkpoint.memory import InMemorySaver
+from langchain_core.messages import AIMessage
+
+
+def echo(state: MessagesState) -> dict:
+    n = len(state["messages"])
+    return {"messages": [AIMessage(f"第 {n} 条消息后的回复：{state['messages'][-1].text}")]}
+
+
+builder = StateGraph(MessagesState)
+builder.add_node(echo)
+builder.add_edge(START, "echo")
+builder.add_edge("echo", END)
+
+graph = builder.compile(checkpointer=InMemorySaver())  # 编译时传入 checkpointer
+
+config = {"configurable": {"thread_id": "t1"}}          # thread_id 标识会话
+graph.invoke({"messages": [("user", "你好")]}, config)
+result = graph.invoke({"messages": [("user", "再见")]}, config)
+print([m.text for m in result["messages"]])
+# ['你好', '第 1 条消息后的回复：你好', '再见', '第 3 条消息后的回复：再见']
+
+# 使用尚未写入的 thread_id 验证会话隔离
+result = graph.invoke({"messages": [("user", "新会话")]}, {"configurable": {"thread_id": "t2"}})
+print(len(result["messages"]))  # 2
+```
+
+## 查询与回放快照
+
+以下操作沿用上面的 `graph` 和 `config`。
+
+```py title="get_state.py"
+snapshot = graph.get_state(config)
+
+print(snapshot.values)  # 当前状态的值
+print(snapshot.next)    # 下一步将执行的节点，运行结束时为空元组
+print(snapshot.config)  # 包含 thread_id、checkpoint_id
+```
+
+| 字段 | 含义 |
+| --- | --- |
+| `values` | 这个时刻的状态值 |
+| `next` | 待执行的节点，空元组表示已结束 |
+| `config` | 定位这个快照的配置，含 `checkpoint_id` |
+| `metadata` | 元数据，如 `step`（第几步） |
+| `created_at` | 创建时间 |
+| `parent_config` | 上一个快照的配置 |
+| `tasks` | 待执行的任务 |
+| `interrupts` | 这个快照上挂起的中断 |
+
+`get_state_history` 按时间倒序返回快照。
+
+```py title="state_history.py"
+history = list(graph.get_state_history(config))
+for snap in history:
+    print(snap.metadata["step"], snap.next)
+# 4 ()
+# 3 ('echo',)
+# 2 ('__start__',)
+# 1 ()
+# 0 ('echo',)
+# -1 ('__start__',)
+```
+
+`update_state` 生成新快照。字段更新遵循各自的 reducer。
+
+```py title="update_state.py"
+graph.update_state(config, {"messages": [("user", "（人工插入的消息）")]})
+```
+
+选择仍有待执行节点的历史快照，将其 `config` 传给 `invoke(None, ...)`。后续节点会重新执行，涉及外部写入时需防止重复操作。
+
+```py title="replay.py"
+history = list(graph.get_state_history(config))
+
+# 找到最早的、"消息已写入但 echo 尚未执行"的那个快照
+target = [h for h in history if h.next == ("echo",)][-1]
+
+result = graph.invoke(None, target.config)  # 从这个快照重新执行
+print([m.text for m in result["messages"]])
+# ['你好', '第 1 条消息后的回复：你好']
+```
+
+## PostgreSQL 持久化
+
+`InMemorySaver` 在进程退出后失效。需要跨进程恢复时，安装 PostgreSQL 依赖，并将连接串写入环境变量 `DB_URI`。
+
+~~~sh
+uv add langgraph-checkpoint-postgres "psycopg[binary,pool]"
+~~~
+
+以下代码沿用第一节的 `builder`。首次连接时调用 `setup()` 初始化表结构。异步实现见 [FastAPI 与 AsyncPostgresSaver](/blog/agent-02)。
+
+```py title="postgres_saver.py"
+import os
+
+DB_URI = os.environ["DB_URI"]
+
+from langgraph.checkpoint.postgres import PostgresSaver
+
+with PostgresSaver.from_conn_string(DB_URI) as checkpointer:
+    checkpointer.setup()  # 第一次使用时建表，只需运行一次，重复运行也安全
+
+    graph = builder.compile(checkpointer=checkpointer)
+    graph.invoke({"messages": [("user", "你好")]}, {"configurable": {"thread_id": "pg-1"}})
+```
+
+### 子图的检查点设置
+
+下表假设父图已配置检查点。不同子图可分别设置保存策略。
+
+| 子图编译选项 | 行为 |
+| --- | --- |
+| 默认（不写） | 每次调用相互独立，从头开始，调用期间可以暂停和恢复 |
+| `compile(checkpointer=True)` | 同一线程内复用子图的历史状态 |
+| `compile(checkpointer=False)` | 不保存任何快照，像普通函数一样运行，不能暂停恢复 |
+
+## Store 读写
+
+`namespace` 是分组元组，`key` 定位组内记录。值以 JSON 文档形式保存。
+
+| 方法 | 作用 |
+| --- | --- |
+| `put(namespace, key, value)` | 写入或覆盖一条记忆 |
+| `get(namespace, key)` | 按 key 读取，不存在返回 `None` |
+| `search(namespace, filter=, query=, limit=)` | 按条件查询，`query` 需要配置向量索引才有效 |
+| `delete(namespace, key)` | 删除 |
+| `list_namespaces(prefix=)` | 列出 namespace |
+
+```py title="store_basic.py"
+from langgraph.store.memory import InMemoryStore
+
+store = InMemoryStore()
+ns = ("user_1", "memories")
+
+store.put(ns, "k1", {"text": "喜欢 Java", "type": "preference"})
+store.put(ns, "k2", {"text": "在学 React", "type": "learning"})
+
+item = store.get(ns, "k1")
+print(item.key, item.value)  # k1 {'text': '喜欢 Java', 'type': 'preference'}
+
+# 按条件过滤
+print([i.key for i in store.search(ns, filter={"type": "learning"})])  # ['k2']
+
+# 列出已有的 namespace
+print(store.list_namespaces(prefix=("user_1",)))  # [('user_1', 'memories')]
+
+store.delete(ns, "k2")
+print(store.get(ns, "k2"))  # None
+```
+
+### 节点内访问 Store
+
+编译时传入 `store`，节点通过 `runtime.store` 读写。下例将用户 ID 和数据类型组合成命名空间。
+
+```py title="store_in_node.py"
+from langgraph.graph import StateGraph, START, END
+from langgraph.store.memory import InMemoryStore
+
+import uuid
+from dataclasses import dataclass
+from langgraph.graph import MessagesState
+from langgraph.runtime import Runtime
+from langchain_core.messages import AIMessage
+
+
+@dataclass
+class Context:
+    user_id: str
+
+
+def save(state: MessagesState, runtime: Runtime[Context]) -> dict:
+    runtime.store.put(
+        (runtime.context.user_id, "memories"),
+        str(uuid.uuid4()),
+        {"text": state["messages"][0].text},
+    )
+    return {}
+
+
+def recall(state: MessagesState, runtime: Runtime[Context]) -> dict:
+    items = runtime.store.search((runtime.context.user_id, "memories"))
+    return {"messages": [AIMessage("已知：" + "；".join(i.value["text"] for i in items))]}
+
+
+builder = StateGraph(MessagesState, context_schema=Context)
+builder.add_node(save)
+builder.add_node(recall)
+builder.add_edge(START, "save")
+builder.add_edge("save", "recall")
+builder.add_edge("recall", END)
+
+graph = builder.compile(store=InMemoryStore())
+
+print(graph.invoke({"messages": [("user", "我喜欢 Go")]}, context=Context("u1"))["messages"][-1].text)
+# 已知：我喜欢 Go
+print(graph.invoke({"messages": [("user", "我在北京")]}, context=Context("u1"))["messages"][-1].text)
+# 已知：我喜欢 Go；我在北京
+print(graph.invoke({"messages": [("user", "我在上海")]}, context=Context("u2"))["messages"][-1].text)
+# 已知：我在上海
+```
+
+### PostgresStore
+
+使用与检查点相同的 `DB_URI`，单独初始化 Store 表。
+
+```py title="postgres_store.py"
+import os
+
+DB_URI = os.environ["DB_URI"]
+
+from langgraph.store.postgres import PostgresStore
+
+with PostgresStore.from_conn_string(DB_URI) as store:
+    store.setup()  # 第一次使用时建表
+
+    store.put(("user_1", "prefs"), "theme", {"value": "dark"})
+    print(store.get(("user_1", "prefs"), "theme").value)  # {'value': 'dark'}
+```
+
+## 语义检索
+
+数据库需启用 [pgvector](/snippets/database/pgvector)。配置 `index` 后，Store 才会在写入时生成向量。示例使用 `langchain-openai` 的嵌入模型。
+
+| 配置 | 含义 |
+| --- | --- |
+| `dims` | 向量维度，要和 embedding 模型的输出一致 |
+| `embed` | 向量化函数，可以是 LangChain 的 `Embeddings` 对象 |
+| `fields` | 对值里的哪些字段向量化，默认整个值 |
+| `put(..., index=False)` | 单条写入时跳过向量化 |
+
+```py title="postgres_store_index.py"
+from langgraph.store.postgres import PostgresStore
+import os
+
+DB_URI = os.environ["DB_URI"]
+
+from langchain_openai import OpenAIEmbeddings
+
+index = {
+    "dims": 1536,                                            # 向量维度，必须与 embedding 模型一致
+    "embed": OpenAIEmbeddings(model="text-embedding-3-small"),
+    "fields": ["text"],                                      # 对哪些字段做向量化；默认是整个值
+}
+
+with PostgresStore.from_conn_string(DB_URI, index=index) as store:
+    store.setup()
+
+    ns = ("user_1", "memories")
+    store.put(ns, "m1", {"text": "喜欢 Java 后端", "type": "preference"})
+    store.put(ns, "m2", {"text": "在学 React", "type": "learning"})
+    store.put(ns, "m3", {"text": "内部备注", "type": "note"}, index=False)  # 这一条不做向量化
+
+    for item in store.search(ns, query="后端开发", limit=2, filter={"type": "preference"}):
+        print(item.key, item.value["text"], item.score)
+```
+
+`PostgresStore.search` 的 `score` 越大表示越相似。[PGVector 检索](/blog/langgraph-rag) 示例返回距离，排序方向相反。

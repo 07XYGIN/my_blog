@@ -1,131 +1,155 @@
 ---
-title: 'Agent项目复盘02: postgres和checkpointer'
-description: '用 PostgreSQL 持久化 LangGraph 的对话状态,并按用户隔离'
-category: '复盘'
-tags: 'Agent,postgres'
+title: 'LangGraph 用 PostgreSQL 保存会话状态'
+description: '在 FastAPI 启动时初始化连接池和检查点，按用户与会话恢复对话，并用 Store 保存跨会话数据。'
+category: 'Agent'
+tags: 'LangGraph,PostgreSQL,FastAPI,会话持久化'
 date: '2026-10-08'
-readTime: '7 分钟'
+readTime: '6 分钟'
 author: 'Gin'
+type: '复盘'
 IS_SHOW: TRUE
 ---
 
-## 背景
+应用重启后继续上一轮对话，需要把图状态保存到进程之外。LangGraph 通过 `thread_id` 定位检查点。一个用户有多个会话时，只用用户 ID 会把这些会话写进同一条历史。
 
-Agent 默认是"失忆"的:服务一重启,对话上下文就没了。LangGraph 提供了 **checkpointer** 机制,在图的每一步保存状态,再用 `thread_id` 区分不同会话。
-这篇记录我如何用 PostgreSQL 做持久化,并实现**不同用户之间的记忆隔离**。
+| 需要保留的内容 | 组件 | 查找依据 |
+| --- | --- | --- |
+| 当前会话的消息、节点进度 | `AsyncPostgresSaver` | `thread_id` |
+| 同一用户跨会话共享的偏好 | `AsyncPostgresStore` | 命名空间和记录键 |
 
+## 连接池与检查点
 
-## 安装
+以下代码沿用 [MCP 工具调用图](/blog/agent-01) 的 `build_graph` 和 `stream_reply`。在同一目录增加 `main.py`。先创建 PostgreSQL 数据库，将连接串写入环境变量 `DB_URI`。
 
 ~~~bash
-pip install -U "psycopg[binary,pool]" langgraph langgraph-checkpoint-postgres
+uv add "fastapi[standard]" "psycopg[binary,pool]" "langgraph-checkpoint-postgres>=3,<4"
 ~~~
 
-## 实现
+~~~python title="main.py"
+import os
+from contextlib import asynccontextmanager
 
-### 应用启动时创建连接池和 checkpointer
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import StreamingResponse
+from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+from psycopg.rows import dict_row
+from psycopg_pool import AsyncConnectionPool
+from pydantic import BaseModel, Field
+from agent_main import build_graph, stream_reply
 
-连接池和 checkpointer 只需要创建一次,放在 FastAPI 的 `lifespan` 里,挂到 `app.state` 上供所有请求共用。
-
-~~~py Server/main.py
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     async with AsyncConnectionPool(
-        DBURI,  # 形如 postgresql://user:pwd@host:5432/db
-        kwargs={"autocommit": True, "row_factory": dict_row},  # 官方要求的两个参数
+        os.environ["DB_URI"],
+        kwargs={"autocommit": True, "row_factory": dict_row},
+        open=False,
     ) as pool:
-        checkpointer = AsyncPostgresSaver(pool)
-        await checkpointer.setup()  # 首次运行自动建表
-        app.state.checkpointer = checkpointer  # 挂到 app.state,请求里通过 request.app.state 获取
+        saver = AsyncPostgresSaver(pool)
+        await saver.setup()
+        app.state.saver = saver
+        app.state.graph = await build_graph(checkpointer=saver)
         yield
 
 app = FastAPI(lifespan=lifespan)
+~~~
+
+每个应用进程在启动时创建连接池和图。`setup()` 初始化检查点表，首次执行时需要建表权限。退出 `lifespan` 后连接池关闭。
+
+## 按用户和会话恢复历史
+
+示例假设现有认证中间件将已验证的用户 ID 放入 `request.state.user_id`。未接入认证时接口返回 401。请求体只接收会话标识和消息，用户身份从服务端读取。
+
+~~~python title="main.py · 追加聊天接口"
+import json
+
+class ChatRequest(BaseModel):
+    conversation_id: str = Field(min_length=1, max_length=100)
+    message: str = Field(min_length=1)
+
+def thread_config(user_id: str, conversation_id: str):
+    thread_id = json.dumps([user_id, conversation_id], separators=(",", ":"))
+    return {"configurable": {"thread_id": thread_id, "userId": user_id}}
 
 @app.post("/chat")
-async def chat(request: Request, req: ChatRequest, userid: str = Depends(get_userid)):
-    inputs = {"messages": [HumanMessage(content=req.message)]}
-    checkpointer = request.app.state.checkpointer
+async def chat(request: Request, body: ChatRequest):
+    user_id = getattr(request.state, "user_id", None)
+    if user_id is None:
+        raise HTTPException(status_code=401, detail="需要登录")
+
+    config = thread_config(str(user_id), body.conversation_id)
+    events = stream_reply(request.app.state.graph, body.message, config)
     return StreamingResponse(
-        AuraRunAgent(inputs, userid, checkpointer),
+        events,
         media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache",
-            "Connection": "keep-alive",
-            "X-Accel-Buffering": "no",
-        },
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
 ~~~
 
-### 编译图时传入 checkpointer,用 thread_id 隔离用户
+将两个 ID 编码为数组字符串，可以区分不同用户使用的同名会话。若业务已有会话表，还需检查当前用户是否有权访问该会话。检查点只负责定位状态。
 
-同一个 `thread_id` 对应同一份状态,所以把 `userId` 作为 `thread_id`,就能保证每个用户只读写自己的历史。
+### 验证恢复范围
 
-~~~py agent/main.py
-def get_graph(checkpointer):
-    # b = StateGraph(State)
-    return b.compile(checkpointer=checkpointer)  # 编译时传入检查点
+| 操作 | 预期状态 |
+| --- | --- |
+| 用户 A 在会话 1 发送两轮消息 | 第二轮能够读取第一轮消息 |
+| 用户 A 切换到会话 2 | 不继承会话 1 的消息 |
+| 用户 B 打开自己的会话 1 | 不读取用户 A 的消息 |
+| 重启服务后用户 A 返回会话 1 | 从原 PostgreSQL 数据库恢复检查点 |
 
-async def AuraRunAgent(inputs, userId, checkpointer):
-    config: RunnableConfig = {
-        "configurable": {
-            "thread_id": userId,  # 用 userId 作为线程 ID,实现用户隔离(此处可以DIY)
-            "userId": userId,
-        }
-    }
-    graph = get_graph(checkpointer)
-    ...
+可调用 `await graph.aget_state(config)` 检查 `snapshot.values["messages"]`。模型回复可能随采样变化，验证时直接比较消息内容和数量。
+
+## 跨会话保存偏好
+
+同一用户的多个会话共用 `(user_id, "memories")` 命名空间。语义检索需要安装 pgvector、启动 Ollama，并下载嵌入模型。数据库准备步骤见 [文本向量与 pgvector 检索](/blog/agent_02)。
+
+~~~bash
+uv add langchain-ollama
+ollama pull paraphrase-multilingual
 ~~~
 
-### 写入与查询
+~~~python title="memory.py"
+from langchain_ollama import OllamaEmbeddings
+from langgraph.store.postgres.aio import AsyncPostgresStore
 
-~~~py
-embeddings = OllamaEmbeddings(
-    model="paraphrase-multilingual:latest",
-    base_url="http://localhost:11434",
-)
-
-async def init_memory_backends(pool):
+async def init_store(pool):
+    embeddings = OllamaEmbeddings(model="paraphrase-multilingual")
+    dims = len(await embeddings.aembed_query("维度检查"))
     store = AsyncPostgresStore(
         conn=pool,
         index={
-            "dims": 768, # 维度
-            "embed": embeddings, # 指定用于将文本转换为向量的嵌入函数/模型
-            "fields": ["content"], # 指定对数据中的哪个字段进行向量化
-            "distance_type": "cosine",# 指定向量相似度的计算方式为余弦相似度
+            "dims": dims,
+            "embed": embeddings,
+            "fields": ["content"],
+            "distance_type": "cosine",
         },
     )
     await store.setup()
+    return store
 
+async def save_preference(store, user_id: str, key: str, text: str):
+    await store.aput((user_id, "memories"), key, {"content": text})
 
-
-# 写入
-store.aput((user_id, "memories"), key, {"content": text})
-
-# 查询
-
-results = await runtime.store.asearch(
-    (user_id, "memories"),          # namespace_prefix
-    query="用户喜欢什么食物",        # 自然语言查询
-    limit=5,
-)
+async def search_preferences(store, user_id: str, query: str):
+    return await store.asearch((user_id, "memories"), query=query, limit=5)
 ~~~
-## 常用 API
 
-<Table>
-  <TableHeader>
-    <TableRow>
-      <TableHead>API</TableHead>
-      <TableHead>用途</TableHead>
-    </TableRow>
-  </TableHeader>
-  <TableBody>
-    <TableRow>
-      <TableCell>graph.aget_state_history(config)</TableCell>
-      <TableCell>异步迭代返回该线程的历史状态</TableCell>
-    </TableRow>
-    <TableRow>
-      <TableCell>checkpointer.adelete_thread(thread_id)</TableCell>
-      <TableCell>删除该线程下的全部检查点(即清空聊天记录)</TableCell>
-    </TableRow>
-  </TableBody>
-</Table>
+在 `main.py` 中导入 `from memory import init_store`，并在 `lifespan` 的 `yield` 前增加 `app.state.store = await init_store(pool)`。请求处理函数可通过 `request.app.state.store` 读写偏好。
+
+~~~python title="memory.py · 读写示例"
+async def example(store, user_id: str):
+    await save_preference(store, user_id, "food", "偏好清淡的食物")
+    results = await search_preferences(store, user_id, "饮食偏好")
+    return [item.value["content"] for item in results]
+~~~
+
+读写使用同一个用户 ID。若要让模型参考偏好，需将命中的记录显式加入当前输入。图内通过运行上下文使用 Store 的方式见 [LangGraph 状态与记忆](/blog/langgraph-memory#store-读写)。
+
+## 查看与清理历史
+
+| 调用 | 范围 |
+| --- | --- |
+| `await graph.aget_state(config)` | 读取当前检查点 |
+| `async for item in graph.aget_state_history(config)` | 遍历此线程的历史快照 |
+| `await saver.adelete_thread(thread_id)` | 删除指定线程的全部检查点 |
+
+删除线程前需核对用户和会话。Store 中的独立记录仍会保留，需要按命名空间和记录键单独管理。

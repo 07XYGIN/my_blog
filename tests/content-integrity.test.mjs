@@ -7,6 +7,7 @@ import { serialize } from "next-mdx-remote/serialize";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import { tocFromSource, uniqueHeadingId } from "../src/lib/mdx-content.ts";
+import { postTypes, snippetTypes, readPreview, relatedPostSlugs } from "../src/lib/content-catalog.ts";
 
 const root = path.resolve(import.meta.dirname, "..");
 
@@ -76,8 +77,20 @@ test("published content has unique routes, complete metadata and useful snippet 
       level: heading.level, id: uniqueHeadingId(heading.title, counts),
     })), `${doc.file}: directory differs from parsed headings`);
     if (doc.snippet) {
-      assert.ok(doc.code.some((block) => block.language !== "mermaid"), `${doc.file}: no code preview`);
+      assert.ok(snippetTypes.includes(metadata.type), `${doc.file}: invalid snippet type`);
+      if (["操作教程", "API 参考"].includes(metadata.type)) {
+        const parts = readPreview(metadata.preview);
+        assert.ok(parts.length >= 2, `${doc.file}: missing summary`);
+        if (metadata.type === "API 参考") {
+          for (const item of parts) assert.match(item, /^\S+\s+\S/, `${doc.file}: expected API name and usage`);
+        }
+      } else {
+        assert.ok(doc.code.some((block) => block.language !== "mermaid"), `${doc.file}: no code preview`);
+      }
       assert.ok(doc.headings.filter((heading) => heading.level === 2).length >= 2, `${doc.file}: missing detail sections`);
+    } else {
+      assert.ok(postTypes.includes(metadata.type), `${doc.file}: invalid post type`);
+      assert.ok(!postTypes.includes(metadata.category), `${doc.file}: category must be a technical topic`);
     }
   }
 });
@@ -86,6 +99,11 @@ test("article links, snippet sources and project associations resolve to public 
   for (const doc of [...publicDocuments, ...projects]) {
     const links = [...doc.links];
     if (doc.frontmatter.originHref) links.push(doc.frontmatter.originHref);
+    if (doc.snippet) {
+      for (const slug of relatedPostSlugs(doc.frontmatter.relatedPosts, doc.frontmatter.originHref)) {
+        links.push(`/blog/${slug}`);
+      }
+    }
     if (doc.project) {
       for (const slug of doc.frontmatter.relatedPosts ?? []) links.push(`/blog/${slug}`);
     }

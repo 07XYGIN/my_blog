@@ -1,19 +1,27 @@
 ---
-title: 'Java 基础：对象、集合与常用类型'
-description: '对象、集合、Map、Stream、Optional、字符串、金额、日期时间与文件读写的常用代码。'
+title: 'Java 17 对象、集合与常用类型'
+description: '用 Java 17 处理空值、集合分组、字符串、精确小数、时区转换和 UTF-8 文件。'
 category: 'Java'
 tags: 'Java,基础语法,数据类型'
 date: '2026-08-05'
-readTime: '15 分钟'
+readTime: '12 分钟'
 author: 'Gin'
+type: '知识笔记'
 IS_SHOW: TRUE
 ---
 
-Java 17。
+`Book` 的书名保存在实例中，`Counter` 的计数器由所有实例共享。将示例保存为 `JavaBasicsDemo.java`，使用 JDK 17 执行 `java JavaBasicsDemo.java`。
 
-## 对象、封装与类成员
+## 实例字段和类成员
 
 ```java title="JavaBasicsDemo.java" showLineNumbers
+import java.util.List;
+import java.util.ArrayList;
+import java.math.BigDecimal;
+import java.math.BigInteger;
+import java.time.Instant;
+import java.time.LocalDateTime;
+
 public class JavaBasicsDemo {
     public static void main(String[] args) {
         // 空集合已有对象；null 需要先判空再调用方法
@@ -62,31 +70,19 @@ public class JavaBasicsDemo {
 }
 ```
 
-## 判空与默认值
-
-```java title="判空与比较" showLineNumbers
-String name = null;
-String displayName = Objects.requireNonNullElse(name, "匿名");
-
-// equals 由常量调用，避免 name 为 null 时抛异常
-boolean matched = "Gin".equals(name);
-boolean same = Objects.equals(name, null); // true，允许两边都是 null
-
-Integer count = null;
-int safeCount = count == null ? 0 : count; // 先判空再拆箱
-List<String> items = null;
-boolean empty = items == null || items.isEmpty(); // 短路求值
-```
-
-## 封装、修饰符与接口
+`final` 限制变量重新赋值。示例中的 `names` 始终指向同一个列表，仍可调用 `add` 修改列表内容。
 
 | 关键字 | 含义与边界 |
 | --- | --- |
 | `private` | 限制成员访问，用 getter、setter 或行为方法控制外部操作 |
-| `public` | 对可见的调用者公开；跨包访问还受包、模块和外层类型可见性约束 |
-| `final` | 变量只能赋值一次；修饰类时不能继承，修饰方法时不能重写 |
+| `public` | 允许公开访问，跨包使用时还受模块和外层类型的可见性约束 |
+| `final` | 变量只能赋值一次，类不能被继承，方法不能被重写 |
 | `static` | 成员属于类，可通过类名访问，不需要先创建实例 |
 | `interface` | 定义类型契约，类通过 `implements` 实现它 |
+
+### 接口与默认实现
+
+`Formatter` 负责处理空值，实现类 `TrimFormatter` 只需定义非空字符串的格式化规则。
 
 ```java title="接口与实现" showLineNumbers
 interface Formatter {
@@ -105,6 +101,51 @@ class TrimFormatter implements Formatter {
 }
 ```
 
+## 空值与默认值
+
+后续语句示例可在 JDK 17 的 `jshell` 中分别执行。日期、文件和数值类型的额外导入列在对应代码块中。
+
+```java title="判空与比较" showLineNumbers
+String name = null;
+String displayName = Objects.requireNonNullElse(name, "匿名");
+
+// equals 由常量调用，避免 name 为 null 时抛异常
+boolean matched = "Gin".equals(name);
+boolean same = Objects.equals(name, null); // true，允许两边都是 null
+
+Integer count = null;
+int safeCount = count == null ? 0 : count; // 先判空再拆箱
+List<String> items = null;
+boolean empty = items == null || items.isEmpty(); // 短路求值
+```
+
+`items == null || items.isEmpty()` 利用短路求值跳过对空引用的方法调用。包装类型同样允许 `null`，拆箱前需要判空。
+
+### Optional
+
+| 方法 | 行为 |
+| --- | --- |
+| `ofNullable(value)` | 将空引用转换为空的 Optional |
+| `filter(predicate)` | 不满足条件时返回空结果 |
+| `orElse(value)` | 调用前先计算默认值 |
+| `orElseGet(supplier)` | 仅在结果为空时生成默认值 |
+| `orElseThrow(...)` | 结果为空时抛出指定异常 |
+
+```java title="Optional 常用操作" showLineNumbers
+String rawName = "  Gin  ";
+String name = Optional.ofNullable(rawName)
+    .map(String::strip)
+    .filter(value -> !value.isEmpty())
+    .orElse("匿名");
+
+// orElseGet 的 Supplier 只在没有值时执行
+String fallback = Optional.<String>empty()
+    .orElseGet(() -> "user-" + UUID.randomUUID());
+
+String required = Optional.ofNullable(rawName)
+    .orElseThrow(() -> new IllegalArgumentException("name 不能为空"));
+```
+
 ## 基本类型与包装类
 
 | 基本类型 | 特点 | 包装类 |
@@ -117,6 +158,8 @@ class TrimFormatter implements Formatter {
 | `double` | 64 位浮点数，小数字面量的默认类型 | `Double` |
 | `char` | 一个 16 位 UTF-16 代码单元，使用单引号 | `Character` |
 | `boolean` | `true` 或 `false` | `Boolean` |
+
+集合的泛型参数使用包装类。将 `long` 转为 `int` 时，`Math.toIntExact` 会检查范围。下例的 `2_147_483_648L` 超过了 `int` 的最大值，进入异常分支。
 
 ```java title="类型转换" showLineNumbers
 int number = Integer.parseInt("42");
@@ -134,7 +177,11 @@ try {
 }
 ```
 
-## List 增删、切片与数组转换
+## 集合与 Stream
+
+### List 的修改与复制
+
+`subList` 返回原列表的视图。需要独立修改时，用 `new ArrayList<>(...)` 复制。`List.copyOf` 创建不可修改的列表，元素中不能包含 `null`。
 
 ```java title="List 常用操作" showLineNumbers
 List<String> names = new ArrayList<>(List.of("Gin", "Alice", "Bob"));
@@ -153,7 +200,11 @@ numbers.remove(Integer.valueOf(2)); // 删除值 2；remove(2) 则删除下标 2
 List<String> snapshot = List.copyOf(names); // 不可修改的快照，不接收 null 元素
 ```
 
-## Set 去重与集合运算
+`List<Integer>` 的 `remove(2)` 删除下标 2 的元素，`remove(Integer.valueOf(2))` 删除第一个值为 2 的元素。
+
+### Set 的去重与集合运算
+
+`LinkedHashSet` 按首次插入顺序去重。`retainAll`、`removeAll` 和 `addAll` 都会修改接收操作的集合，下例先复制左侧集合。
 
 ```java title="去重、交集、差集" showLineNumbers
 List<String> names = List.of("Gin", "Alice", "Gin");
@@ -170,7 +221,9 @@ Set<Integer> union = new HashSet<>(left);
 union.addAll(right);          // [1, 2, 3, 4]，HashSet 不保证顺序
 ```
 
-## Map 读取、累计与分组
+### Map 的计数与分组
+
+`merge` 处理计数累加，`computeIfAbsent` 在键首次出现时创建分组。示例中 `java` 出现两次，`A` 组包含 Alice 和 Amy。
 
 ```java title="Map 常用操作" showLineNumbers
 Map<String, Integer> counts = new HashMap<>();
@@ -187,7 +240,9 @@ for (String name : List.of("Alice", "Amy", "Bob")) {
 counts.forEach((key, value) -> System.out.println(key + ": " + value));
 ```
 
-## Stream 筛选、排序与转换
+### Stream 的筛选与排序
+
+按年龄筛选成年人，再按年龄降序提取姓名，结果为 `[Alice, Gin]`。同一批数据还可以按城市分组、按 ID 建表或计算总年龄。
 
 ```java title="Stream 数据整理" showLineNumbers
 record User(long id, String name, int age, String city) {}
@@ -213,24 +268,9 @@ int totalAge = users.stream().mapToInt(User::age).sum();
 String joined = users.stream().map(User::name).collect(Collectors.joining(", "));
 ```
 
-## Optional 提取值与延迟默认值
+## 字符串拆分与替换
 
-```java title="Optional 常用操作" showLineNumbers
-String rawName = "  Gin  ";
-String name = Optional.ofNullable(rawName)
-    .map(String::strip)
-    .filter(value -> !value.isEmpty())
-    .orElse("匿名");
-
-// orElseGet 的 Supplier 只在没有值时执行
-String fallback = Optional.<String>empty()
-    .orElseGet(() -> "user-" + UUID.randomUUID());
-
-String required = Optional.ofNullable(rawName)
-    .orElseThrow(() -> new IllegalArgumentException("name 不能为空"));
-```
-
-## 字符串拆分、拼接与替换
+`split` 和 `replaceAll` 的匹配参数是正则表达式。按字面量替换时使用 `replace`。拆分表格行时，`split(",", -1)` 会保留末尾空列。
 
 ```java title="字符串常用操作" showLineNumbers
 String raw = "  Java, Python,, Redis  ";
@@ -247,9 +287,15 @@ String replaced = "a.b.c".replace(".", "/"); // replace 按字面量替换
 String label = String.format(Locale.ROOT, "%s: %.2f", "金额", 12.5);
 ```
 
-## BigDecimal 金额计算
+## BigDecimal 与 BigInteger
+
+单价 19.90，购买 3 件后减免 5.00，实付 54.70。按件均摊并保留两位小数，结果为 18.23。分别舍入后再求和会少 0.01。
 
 ```java title="金额与舍入" showLineNumbers
+import java.math.BigDecimal;
+import java.math.BigInteger;
+import java.math.RoundingMode;
+
 BigDecimal price = new BigDecimal("19.90"); // 用字符串，避免 double 的精度误差
 BigDecimal subtotal = price.multiply(BigDecimal.valueOf(3));
 BigDecimal paid = subtotal.subtract(new BigDecimal("5.00"));
@@ -263,9 +309,17 @@ BigInteger large = new BigInteger("9223372036854775808");
 BigInteger doubled = large.multiply(BigInteger.TWO); // 运算返回新对象
 ```
 
-## 日期格式化、时间戳与时区
+`compareTo` 比较数值，`equals` 还比较小数位数。整数超过 `long` 范围时可以使用 `BigInteger`。
+
+## 日期、时间戳与时区
+
+`LocalDateTime` 只包含本地日期和时间。指定 `Asia/Shanghai` 后可以转换为时间点 `Instant`，再转换为毫秒时间戳。反向转换也需要明确时区。
 
 ```java title="日期与时间转换" showLineNumbers
+import java.time.*;
+import java.time.format.*;
+import java.time.temporal.ChronoUnit;
+
 DateTimeFormatter format = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss")
     .withResolverStyle(ResolverStyle.STRICT);
 LocalDateTime local = LocalDateTime.parse("2026-08-05 09:30:00", format);
@@ -281,7 +335,9 @@ Duration elapsed = Duration.between(instant, instant.plusSeconds(90));
 System.out.println(elapsed.toSeconds()); // 90
 ```
 
-## record、枚举与泛型方法
+## record、枚举与泛型
+
+`record` 自动生成组件访问器和相等性方法。`Status` 用枚举限制状态范围，`Lists.first` 通过类型参数保留返回值的元素类型。
 
 ```java title="数据对象与枚举" showLineNumbers
 record User(long id, String name) {} // 自动生成访问器、equals、hashCode、toString
@@ -308,9 +364,15 @@ class Lists {
 }
 ```
 
-## 文件读写与自动关闭资源
+## UTF-8 文件读写
+
+`Files.readString` 一次读取整个文件。`Files.lines` 返回逐行读取的流，由 `try-with-resources` 在使用后关闭。示例结束时删除创建的临时文件和目录。
 
 ```java title="UTF-8 文件读写" showLineNumbers
+import java.nio.file.*;
+import java.nio.charset.StandardCharsets;
+import java.util.stream.Stream;
+
 Path directory = Files.createTempDirectory("java-notes-");
 Path file = directory.resolve("notes.txt");
 try {

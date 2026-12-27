@@ -1,0 +1,113 @@
+---
+title: 'LangChain 流式输出与事件'
+description: '同步或异步接收消息块，合并回复、读取 token 用量并写回会话历史。'
+category: 'Agent'
+tags: 'LangChain,Streaming,异步,消息'
+date: '2026-08-10'
+readTime: '4 分钟'
+author: 'Gin'
+type: '知识笔记'
+IS_SHOW: TRUE
+---
+
+`stream` 和 `astream` 逐块返回 `AIMessageChunk`。文本片段通过 `chunk.text` 读取。模型配置见 [ChatOpenAI](/blog/langchain#安装与配置)。
+
+## 同步与异步迭代
+
+```py title="stream_basic.py"
+from llm import model
+
+for chunk in model.stream("用三句话解释什么是 Runnable"):
+    print(chunk.text, end="", flush=True)
+```
+
+```py title="stream_async.py"
+from llm import model
+
+import asyncio
+
+async def main():
+    async for chunk in model.astream("用三句话解释什么是 Runnable"):
+        print(chunk.text, end="", flush=True)
+
+asyncio.run(main())
+```
+
+## 合并消息块
+
+累加消息块可以保留完整文本和用量信息。`stream_usage=True` 请求返回 token 统计，具体取决于服务端支持。
+
+```py title="stream_accumulate.py"
+from llm import model
+
+full = None
+for chunk in model.stream("介绍一下 LangChain", stream_usage=True):
+    full = chunk if full is None else full + chunk
+    print(chunk.text, end="", flush=True)
+
+print()
+print(full.text)
+print(full.usage_metadata)
+```
+
+## 链式输出
+
+在模型后接入 `StrOutputParser`，迭代结果为字符串。
+
+```py title="stream_chain.py"
+from llm import model
+from langchain_core.prompts import ChatPromptTemplate
+from langchain_core.output_parsers import StrOutputParser
+
+prompt = ChatPromptTemplate.from_messages([
+    ("system", "你是{role}，请用{language}回答，不超过{limit}字。"),
+    ("human", "{question}"),
+])
+
+chain = prompt | model | StrOutputParser()
+
+for token in chain.stream({"role": "Java 面试官", "language": "中文", "limit": 100, "question": "说说 HashMap"}):
+    print(token, end="", flush=True)
+```
+
+继续使用上面的 `chain`。`astream_events` 可区分提示词、模型和解析器的事件。仅显示模型输出时，筛选 `on_chat_model_stream`。
+
+```py title="stream_events.py"
+import asyncio
+
+async def main():
+    async for event in chain.astream_events(
+        {"role": "Java 面试官", "language": "中文", "limit": 100, "question": "说说 HashMap"},
+        version="v2",
+    ):
+        if event["event"] == "on_chat_model_stream":
+            print(event["data"]["chunk"].text, end="", flush=True)
+
+asyncio.run(main())
+```
+
+## 将回复写回历史
+
+按 `session_id` 取出消息列表。生成结束后将所有文本片段合并为一条 `AIMessage`，供下一轮对话使用。
+
+```py title="stream_with_memory.py"
+from llm import model
+from collections import defaultdict
+from langchain.messages import SystemMessage, HumanMessage, AIMessage
+
+SYSTEM = SystemMessage("简要回答技术问题。")
+histories = defaultdict(list)
+
+def chat_stream(session_id: str, text: str):
+    history = histories[session_id]
+    history.append(HumanMessage(text))
+
+    parts: list[str] = []
+    for chunk in model.stream([SYSTEM, *history]):
+        parts.append(chunk.text)
+        yield chunk.text
+
+    history.append(AIMessage("".join(parts)))
+```
+
+如果调用方提前关闭生成器，循环后的写入不会执行。需要保留部分回复时，可在 `finally` 中处理已收集的片段，并记录中断状态。

@@ -1,43 +1,39 @@
 ---
-title: 'Python 网页采集：Requests、BeautifulSoup 与 Scrapy'
-description: '用练习站学习接口请求、HTML 解析，以及 Scrapy 的分页、数据管道、中间件和限速配置。'
+title: '用 Requests 和 BeautifulSoup 读取电影列表'
+description: '分别解析分页 JSON 和服务端渲染的 HTML，读取电影详情、处理登录会话并保存结果。'
 category: 'Python'
-tags: 'Scrapy,webspider,Python'
+tags: 'Python,Requests,BeautifulSoup,HTML'
 date: '2026-08-06'
-readTime: '15 分钟'
+readTime: '5 分钟'
 author: 'Gin'
+type: '教程'
 IS_SHOW: TRUE
 ---
 
-<Callout type="note" title="参考">
-崔庆才. Python 3 网络爬虫开发实战[M]. 第2版. 北京: 人民邮电出版社, 2021.
-</Callout>
+电影列表有两种常见的数据来源。接口直接返回 JSON 时，可以按字段读取。页面已经包含电影卡片时，可以用 BeautifulSoup 提取标题、类别和详情链接。
 
-## 基础工具
+## 安装与运行条件
 
-### 日志配置
-
-```python title="log.py" showLineNumbers
-logging.basicConfig(
-    # 把时间、模块与级别一起输出，方便定位请求失败的位置
-    level=logging.INFO,
-    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
-)
-```
-
-## 两种最小抓取模式
-
-适用 Python 3.10+。下文使用提供练习数据的 `scrape.center` 和 `toscrape.com`；这些外部服务的可用性与页面结构可能变化。运行示例前确认当前响应结构，设置超时并控制请求频率。
+Python 3.10+。示例使用 `scrape.center` 的练习数据，仅在允许访问的范围内运行。练习站的地址、字段和页面结构可能变化。
 
 ```bash
 uv add requests beautifulsoup4
 ```
 
-### 从接口抓取数据
+| 脚本 | 输入 | 输出 |
+| --- | --- | --- |
+| `api_spider.py` | 列表接口与单条详情接口 | 追加写入 `movies.txt` |
+| `ssr_spider.py` | 登录后的列表 HTML | 输出字典列表 |
 
-从练习站的公开接口获取数据，目标站点：`https://spa1.scrape.center/`。
+## 分页读取 JSON
+
+列表参数 `limit` 指定每页条数，`offset` 指定已跳过的条数。脚本从 `offset=0` 开始，用列表中的 `id` 查询详情，当前页为空或达到总条数时退出。
 
 ```python title="api_spider.py" showLineNumbers
+import logging
+import time
+import requests
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
@@ -49,14 +45,14 @@ PAGE_SIZE = 10
 
 def api_spider():
     offset = 0
-    with open("spider_.txt", "a", encoding="utf-8") as file:
+    with open("movies.txt", "a", encoding="utf-8") as file:
         while True:
             response = requests.get(
                 BASE_URL,
                 params={"limit": PAGE_SIZE, "offset": offset},
-                timeout=10,  # 一定要设置超时，否则网络异常时会一直卡住
+                timeout=10,
             )
-            response.raise_for_status() # HTTP 错误先抛出，不把错误页当作正常 JSON
+            response.raise_for_status()
             data: dict = response.json()
 
             results = data.get("results", [])
@@ -64,7 +60,7 @@ def api_spider():
                 break
 
             for item in results:
-                movie_id = item.get("id")  # 不要命名为 id，会遮蔽内置函数
+                movie_id = item["id"]
                 detail_response = requests.get(f"{BASE_URL}{movie_id}/", timeout=10)
                 detail_response.raise_for_status()
                 details = detail_response.json()
@@ -78,7 +74,7 @@ def api_spider():
 
             logger.info("已抓取 offset=%s 的数据", offset)
             offset += PAGE_SIZE # 按接口的 offset/limit 约定翻页
-            if offset >= data.get("count", 0):
+            if data.get("count") is not None and offset >= data["count"]:
                 break
             time.sleep(1)  # 控制频率，避免对目标站造成压力
 
@@ -86,23 +82,28 @@ if __name__ == "__main__":
     api_spider()
 ```
 
-### 对于 SSR 网站的抓取模式
+执行 `uv run python api_spider.py`。脚本会记录已处理的偏移量。文件使用追加模式，重复运行会保留上次的内容。更多日志配置见 [Python 日志](/snippets/python/logging)。
 
-使用 `BeautifulSoup` 分析 DOM 结构。演示站点需要先登录，登录成功后带上 `cookies` 再请求列表页。
+## 解析登录后的 HTML
+
+使用练习站提供的账号，将用户名和密码分别设为环境变量 `DEMO_USER`、`DEMO_PASSWORD`。`requests.Session` 在同一会话中保存登录响应的 Cookie，后续请求复用该会话。
 
 ```python title="ssr_spider.py" showLineNumbers
+import os
+import requests
+from bs4 import BeautifulSoup
+
 LOGIN_URL = "https://login2.scrape.center/login"
 INDEX_URL = "https://login2.scrape.center/"
 
 def ssr_spider() -> list[dict]:
-    body = {"username": "admin", "password": "admin"}
-    result = requests.post(LOGIN_URL, data=body, allow_redirects=False, timeout=10)  # 拿到原始响应
-
-    result.raise_for_status()
-    cookies = result.cookies # 后续请求复用登录响应中的会话 Cookie
-    data = requests.get(INDEX_URL, cookies=cookies, timeout=10)  # 拿到 html
-    data.raise_for_status()
-    soup = BeautifulSoup(data.text, "html.parser")
+    body = {"username": os.environ["DEMO_USER"], "password": os.environ["DEMO_PASSWORD"]}
+    with requests.Session() as session:
+        login = session.post(LOGIN_URL, data=body, allow_redirects=False, timeout=10)
+        login.raise_for_status()
+        data = session.get(INDEX_URL, timeout=10)
+        data.raise_for_status()
+        soup = BeautifulSoup(data.text, "html.parser")
 
     movies = []
     for card in soup.select(".el-card.item"):  # 使用 bs4 分析 DOM 结构
@@ -135,301 +136,20 @@ if __name__ == "__main__":
     print(ssr_spider())
 ```
 
-## Scrapy
+执行 `uv run python ssr_spider.py`。选择器相对于当前电影卡片查找，可避免不同卡片的字段错位。
 
-### 创建项目
-
-以下示例采用 Scrapy 2.13 的项目与回调写法；先安装依赖。示例使用传统 `start_urls`，也可在较新版本中用异步 `start()` 自定义起始请求。
-
-```bash
-uv add "scrapy>=2.13,<2.14"
-uv run scrapy startproject water_tenders .
-```
-
-### 常用命令
-
-| 命令 | 用途 |
+| 选择器 | 提取内容 |
 | --- | --- |
-| `uv run scrapy genspider toscrape quotes.toscrape.com` | 创建名为 `toscrape` 的 spider，允许域名与后续示例一致 |
-| `uv run scrapy list` | 查询项目中有哪些 spider |
-| `uv run scrapy crawl toscrape -L WARNING` | 运行指定名称的 spider（`toscrape` 是 spider 的 `name`），且只展示 WARNING 级别的日志 |
-| `uv run scrapy shell "https://quotes.toscrape.com/"` | 交互查看响应并调试 CSS/XPath 选择器 |
+| `.el-card.item` | 一张电影卡片 |
+| `.name[href]` | 详情链接，末段用作电影 ID |
+| `.name h2` | 标题 |
+| `.categories .category span` | 分类列表 |
+| `.info span` | 地区与时长 |
 
-### 文件目录
+若结果为空，先检查响应是否仍为登录页，再核对 HTML 中的卡片结构。`raise_for_status()` 能识别 HTTP 错误，登录失败时返回的页面也可能是 200。
 
-<FileTree
-  rootLabel="water_tenders"
-  tree={[
-    "water_tenders/items.py",
-    "water_tenders/middlewares.py",
-    "water_tenders/pipelines.py",
-    "water_tenders/settings.py",
-    "water_tenders/spiders/",
-    "water_tenders/__init__.py",
-    "scrapy.cfg"
-  ]}
-/>
+## 分页任务与数据保存
 
-| 路径 | 职责 |
-| --- | --- |
-| `items.py` | 定义要抓取的数据结构，例如公告标题、发布时间、来源网站、详情链接和正文 |
-| `middlewares.py` | 请求和响应处理中间件，例如请求头、代理、重试和 Cookie |
-| `pipelines.py` | 数据处理管道，用于去重、清洗、写入 Excel 或数据库 |
-| `settings.py` | Scrapy 全局设置，例如并发数、下载延迟和 `robots.txt` 策略 |
-| `spiders/` | 存放爬虫文件，每个网站通常对应一个 spider |
-| `scrapy.cfg` | Scrapy 的配置入口，告诉 Scrapy 默认设置文件在哪里 |
+需要调度后续请求、统一处理数据和限制并发时，可参考 [Scrapy 分页与数据管道](/blog/scrapy)。
 
-### 完整示例：抓取 quotes.toscrape.com
-
-<Details title="展开查看完整步骤（新建 spider → Item → parse → Pipeline → settings）" open>
-
-<Steps>
-  <Step title="新建 spider">
-
-    ```bash
-    uv run scrapy genspider toscrape quotes.toscrape.com
-    ```
-
-    ```python title="water_tenders/spiders/toscrape.py" showLineNumbers
-    class ToscrapeSpider(scrapy.Spider):
-        name = "toscrape"  # spider name
-        allowed_domains = ["quotes.toscrape.com"]  # 允许爬取的域名
-        start_urls = ["https://quotes.toscrape.com/"]  # 从哪些 URL 开始抓取
-
-    def parse(self, response):
-        # 回调处理本次下载的页面，继续 yield 数据或后续请求
-            pass
-    ```
-
-  </Step>
-
-  <Step title="定义爬取数据的数据结构">
-
-    ```python title="water_tenders/items.py" showLineNumbers
-    # 抓取的主要目标是从非结构化数据源（通常是网页）中提取结构化数据。
-    # spider 可以把提取到的数据封装成 Item 对象（也可以是字典、dataclass 等）后 yield 出去，
-    # 这些对象本质上就是一组键值对。
-    # 可以定义多个 Item
-
-    @dataclass
-    class QuoteItem:
-        text: str | None = None
-        author: str | None = None
-        tags: list[str] | None = None
-    ```
-
-  </Step>
-
-  <Step title="分析 DOM 结构 / 从接口抓取数据">
-
-    ```python title="water_tenders/spiders/toscrape.py" showLineNumbers
-    class ToscrapeSpider(scrapy.Spider):
-        name = "toscrape"
-        allowed_domains = ["quotes.toscrape.com"]
-        start_urls = ["https://quotes.toscrape.com/"]
-
-        def parse(self, response):
-            for quote in response.css("div.quote"):
-                item = QuoteItem()
-                item.author = quote.css("small.author::text").get()
-                item.tags = quote.css("div.tags a.tag::text").getall()
-                item.text = quote.css("span.text::text").get()
-                yield item  # 暂停，丢给引擎；引擎将 item 丢给 pipeline，处理之后继续下一步
-
-            next_page = response.css("nav ul.pager li.next a::attr(href)").get()  # 拿到分页路径
-            if next_page:  # 最后一页没有「下一页」，必须判空
-                url = response.urljoin(next_page)  # 和原始 url 拼接成新的 url
-                yield scrapy.Request(url, callback=self.parse)  # 暂停，丢给引擎；引擎生成新的请求
-    ```
-
-    `.get()` 返回第一个匹配结果（没有则为 `None`），`.getall()` 返回所有匹配结果的列表；它们是新版推荐写法，等价于旧的 `.extract_first()` 与 `.extract()`。
-
-  </Step>
-
-  <Step title="在 pipelines 处理数据">
-
-    ```python title="water_tenders/pipelines.py" showLineNumbers
-    # 可以有多个 pipeline
-    class WaterTendersPipeline:
-        def open_spider(self, spider):
-            """
-            hook
-            在 spider 开始爬取之前调用一次，整个爬取过程只调用一次
-            适合做初始化工作：打开文件、连接数据库、建立 Redis 连接等
-            """
-            self.f = open("quotes.txt", "a", encoding="utf-8")
-
-        def close_spider(self, spider):
-            """
-            hook
-            在 spider 爬取结束（正常结束或异常终止）之后调用一次
-            适合做收尾：关闭文件句柄、断开数据库连接、提交事务等
-            """
-            self.f.close()
-
-        def process_item(self, item, spider):
-            """
-            hook
-            每个 yield 出来的 item 都会经过这个方法，必须的核心方法
-            """
-            self.f.write(f"by:{item.author}\n")
-            self.f.write(f"tags:{item.tags}\n")
-            self.f.write(f"text:{item.text}\n")
-            self.f.write("-" * 30 + "\n")
-            return item
-    ```
-
-    <Callout type="tip" title="Pipeline 生命周期">
-    `open_spider` → 每个 item 的 `process_item` → `close_spider`。多个 Pipeline 按 `ITEM_PIPELINES` 的数字从小到大依次执行，前一个的返回值会传给后一个；想丢弃某个 item 时，在 `process_item` 里抛出 `scrapy.exceptions.DropItem`。
-    </Callout>
-
-  </Step>
-
-  <Step title="在 settings 配置 pipeline">
-
-    ```python title="water_tenders/settings.py" showLineNumbers
-    ITEM_PIPELINES = {
-        # 数字越小，越先执行
-        "water_tenders.pipelines.WaterTendersPipeline": 300,
-    }
-    ```
-
-    有多个 Pipeline 时，可以按“校验 → 去重 → 存储”的顺序分配优先级。配置中的类路径必须对应已经实现的类；本例只启用上面的 `WaterTendersPipeline`。
-
-  </Step>
-</Steps>
-
-</Details>
-
-### Middleware
-
-使用中间件之前，需要在 `settings.py` 中启用它。
-
-```python title="water_tenders/settings.py" showLineNumbers
-DOWNLOADER_MIDDLEWARES = {
-    # 数字越小，process_request 越先执行
-    "water_tenders.middlewares.ProxyMiddleware": 544,
-}
-```
-
-真正的代理中间件只负责设置 `request.meta["proxy"]`，然后返回 `None`，让请求继续走后面的中间件和下载器：
-
-```python title="water_tenders/middlewares.py" showLineNumbers
-class ProxyMiddleware:
-    PROXY = "http://127.0.0.1:7890"  # 示例代理地址，请替换成自己的
-
-    def process_request(self, request, spider):
-        # 设置代理后返回 None，请求会继续真实下载
-        request.meta["proxy"] = self.PROXY
-        return None
-```
-
-<Details title="调试用：直接返回 Response 的中间件">
-
-```python title="water_tenders/middlewares.py" showLineNumbers
-class MockResponseMiddleware:
-    def process_request(self, request, spider):
-        # 直接返回 Response 会跳过后续下载器，常用于调试或本地 mock
-        return HtmlResponse(
-            url=request.url,
-            status=200,
-            encoding="utf-8",
-            body="Test Downloader Middleware",
-        )
-```
-
-<Callout type="danger" title="仅用于调试">
-这个中间件会**跳过真实下载**，所有请求都拿到同一段 `Test Downloader Middleware`，所以它不是代理中间件。调试完成后记得从 `DOWNLOADER_MIDDLEWARES` 中移除。
-</Callout>
-
-</Details>
-
-### settings.py 关键配置
-
-<Details title="展开查看完整 settings.py">
-
-```python title="water_tenders/settings.py" showLineNumbers
-# Scrapy settings for water_tenders project
-
-BOT_NAME = "water_tenders"
-SPIDER_MODULES = ["water_tenders.spiders"]
-NEWSPIDER_MODULE = "water_tenders.spiders"
-
-# ========== 请求与限速 ==========
-USER_AGENT = "LearningSpider/1.0"
-ROBOTSTXT_OBEY = True
-DOWNLOAD_DELAY = 2      # 请求间隔 2 秒
-CONCURRENT_REQUESTS_PER_DOMAIN = 2  # 每域名并发数
-RANDOMIZE_DOWNLOAD_DELAY = True     # 在 0.5~1.5 倍延迟间随机，避免固定时间集中请求
-
-# ========== 请求头 ==========
-# 不要手动设置 Accept-Encoding：Scrapy 会根据已安装的解压库自动设置，
-# 手写 br 但没有安装 brotli 时，响应内容会无法解压而变成乱码
-DEFAULT_REQUEST_HEADERS = {
-    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8",
-    "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
-}
-
-# ========== 下载中间件 ==========
-# 内置中间件默认已启用（包括应用 USER_AGENT 的 UserAgentMiddleware，不要把它设为 None）
-# 自定义中间件在这里注册，数字越小越靠近引擎
-DOWNLOADER_MIDDLEWARES = {
-    # "water_tenders.middlewares.ProxyMiddleware": 544,  # 需要代理时取消注释
-}
-
-# ========== 重试机制 ==========
-RETRY_ENABLED = True
-RETRY_TIMES = 3  # 失败重试 3 次
-RETRY_HTTP_CODES = [500, 502, 503, 504, 408, 429]  # 这些状态码触发重试
-
-# ========== 重定向 ==========
-REDIRECT_ENABLED = True
-REDIRECT_MAX_TIMES = 3  # 最多跟随 3 次重定向
-
-# ========== 超时设置 ==========
-DOWNLOAD_TIMEOUT = 30  # 下载超时 30 秒
-
-# ========== 数据管道 ==========
-ITEM_PIPELINES = {
-    "water_tenders.pipelines.WaterTendersPipeline": 300,
-}
-
-# ========== 自动限速（推荐） ==========
-AUTOTHROTTLE_ENABLED = True
-AUTOTHROTTLE_START_DELAY = 1.0
-AUTOTHROTTLE_MAX_DELAY = 10.0
-AUTOTHROTTLE_TARGET_CONCURRENCY = 1.0
-AUTOTHROTTLE_DEBUG = False
-
-# ========== 日志 ==========
-LOG_LEVEL = "INFO"
-LOG_FILE = "logs/scrapy.log"  # 需要提前创建 logs/ 目录
-LOG_FILE_APPEND = True
-LOG_FORMAT = "%(asctime)s [%(name)s] %(levelname)s: %(message)s"
-
-# ========== 输出编码 ==========
-FEED_EXPORT_ENCODING = "utf-8"
-
-# ========== 内存/性能 ==========
-MEMUSAGE_ENABLED = True     # 监控内存使用
-MEMUSAGE_WARNING_MB = 384   # 内存超过 384MB 时发出警告
-MEMUSAGE_LIMIT_MB = 512     # 内存超过 512MB 时关闭爬虫
-CLOSESPIDER_TIMEOUT = 3600  # 爬虫运行 1 小时后自动关闭（防止死循环）
-
-# ========== 调试（开发时启用） ==========
-# HTTPCACHE_ENABLED = True            # 开发时启用缓存，避免重复请求
-# HTTPCACHE_EXPIRATION_SECS = 86400   # 缓存 24 小时
-# HTTPCACHE_DIR = "httpcache"
-# HTTPCACHE_IGNORE_HTTP_CODES = [500, 502, 503]
-```
-
-</Details>
-
-| 分组 | 关键项 | 作用 |
-| --- | --- | --- |
-| 请求 | `USER_AGENT`、`ROBOTSTXT_OBEY` | 标识采集客户端、遵循站点 robots 规则 |
-| 并发 | `CONCURRENT_REQUESTS_PER_DOMAIN` | 限制单域名并发与请求压力 |
-| 重试 | `RETRY_TIMES`、`RETRY_HTTP_CODES` | 对 5xx / 408 / 429 自动重试 |
-| 限速 | `AUTOTHROTTLE_*` | 根据响应延迟自动调整速度，推荐开启 |
-| 性能 | `MEMUSAGE_*`、`CLOSESPIDER_TIMEOUT` | 防内存泄漏与死循环 |
-| 调试 | `HTTPCACHE_*` | 开发阶段缓存响应，减少重复请求 |
+参考书目为崔庆才《Python 3 网络爬虫开发实战》第 2 版，人民邮电出版社，2021 年。

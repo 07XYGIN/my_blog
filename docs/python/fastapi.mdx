@@ -1,132 +1,134 @@
 ---
-title: 'FastAPI'
-description: '从项目结构、数据库和模型，到 JWT、依赖注入、路由与错误处理的完整示例。'
+title: 'FastAPI 路由、文件上传与流式响应'
+description: '在同一个 FastAPI 应用中接收路径参数、表单和 JSON，处理文件上传，并通过 SSE 和 WebSocket 发送消息。'
 category: 'Python'
-tags: 'FastAPI,JWT,SQLAlchemy'
+tags: 'FastAPI,Pydantic,SSE,WebSocket'
 date: '2026-08-06'
-readTime: '22 分钟'
+readTime: '9 分钟'
 author: 'Gin'
+type: '教程'
 IS_SHOW: TRUE
 ---
 
-[FastAPI 官方文档(点击进入)](https://fastapi.tiangolo.com/zh/tutorial/first-steps/)
+`GET /items/?limit=5` 中的 `limit` 来自查询字符串，`POST /items/` 中的商品数据来自 JSON 请求体。FastAPI 根据路由路径、参数类型和显式声明确定取值位置。
 
-本文采用 Python 3.10+、Pydantic 2、SQLAlchemy 2 和 PyJWT。数据库使用 MySQL 8；[SQLAlchemy 异步 ORM 实践](/blog/sqlalchemy) 
+## 运行应用
 
-## 安装FastAPI
+示例使用 Python 3.10+、FastAPI 0.136.3 和 Pydantic 2。在 uv 项目中安装依赖。
 
 ~~~bash
-uv add fastapi[all] 
+uv add "fastapi[standard]==0.136.3" python-multipart websockets
 ~~~
 
-## 最小实现
+将以下代码保存为 `main.py`。后续 Python 片段按顺序追加到同一文件，共用一个 `app` 实例。
 
-~~~py title="main.py"
+~~~python title="main.py"
+import logging
+from contextlib import asynccontextmanager
 from fastapi import FastAPI
 
-app = FastAPI()
+log = logging.getLogger("uvicorn.error")
 
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    log.info("应用启动")
+    try:
+        yield
+    finally:
+        log.info("应用关闭")
+
+app = FastAPI(lifespan=lifespan)
 
 @app.get("/")
 async def root():
     return {"message": "Hello World"}
-
 ~~~
 
-## 传参
+执行 `uv run fastapi dev main.py`。访问 `http://127.0.0.1:8000/` 查看 JSON，`/docs` 可调试 HTTP 接口。
 
-| 方式 | 数据类型 | 获取方式
-| --- | --- |--- |
-| 路径参数| /userinfo/1 |`@app.get("/userinfo/{userId}`|
-| 查询参数| /page?pagesize = 10 |`async def read_item(pageSize: int = 10):`|
-| 表单数据| Form() |`async def login(username: str = Form(), password: str = Form()):`|
-| JSON| ptdantic BaseModel |`async def create_item(item: Item):`|
+`lifespan` 中 `yield` 之前的代码在启动时执行，`finally` 在关闭时释放资源。数据库连接池的使用见 [SQLAlchemy 异步会话与查询](/blog/sqlalchemy)。
 
+## 路径参数、查询参数和请求体
 
+| 请求 | 输入来源 | 处理结果 |
+| --- | --- | --- |
+| `GET /hello/Gin` | 路径参数 `name` | 返回问候语 |
+| `GET /items/?limit=5` | 查询参数 `limit` | 得到整数 5，省略时为 10 |
+| `POST /login/` | 表单字段 | 只回显用户名 |
+| `POST /items/` | JSON 请求体 | 校验并返回商品信息 |
 
-### 路径参数
-~~~py
-app = FastAPI()
+~~~python
+from fastapi import Form
+from pydantic import BaseModel
+
 @app.get("/hello/{name}")
 async def say_hello(name: str):
     return {"message": f"Hello {name}"}
-~~~
-### 查询参数
-~~~py
+
 @app.get("/items/")
-async def read_item(limit: int = 10):
-    return limit
-~~~
+async def read_items(limit: int = 10):
+    return {"limit": limit}
 
-### 表单数据
-~~~py
-from fastapi import Form,FastAPI
-app = FastAPI()
 @app.post("/login/")
-async def login(username: str = Form(), password: str = Form()):
+async def read_form(username: str = Form(), password: str = Form()):
     return {"username": username}
-~~~
-### JSON
 
-~~~py showLineNumbers {1,2,3,4}
 class Item(BaseModel):
     item_name: str
     price: float
-    tax: float
+    tax: float = 0
 
-@app.post("/logout/")
-async def logout(item: Item):
+@app.post("/items/", status_code=201)
+async def create_item(item: Item):
     return item
 ~~~
 
+提交 `{"item_name":"键盘","price":199}` 时，响应包含默认值 `"tax":0`。缺少 `price` 或传入无法转换为数字的内容时，返回 HTTP 422。表单示例只演示取值，未执行登录认证。
+
 ## 文件上传
 
-~~~py
-UPLOAD_DIR = "uploads"
+单文件接口接收 `file` 字段，用服务端生成的文件名保存内容。多文件接口读取重复的 `files` 字段，返回原始文件名列表。
+
+~~~python
+from pathlib import Path
+from shutil import copyfileobj
+from uuid import uuid4
+from fastapi import UploadFile
+
+UPLOAD_DIR = Path("uploads")
 
 @app.post("/upload")
-async def upload(file: UploadFile):
-    os.makedirs(UPLOAD_DIR, exist_ok=True)
-    path = os.path.join(UPLOAD_DIR, file.filename)
-    with open(path, "wb") as f:
-        f.write(await file.read())
-    return {"path": path}
-~~~
+def upload(file: UploadFile):
+    UPLOAD_DIR.mkdir(exist_ok=True)
+    path = UPLOAD_DIR / uuid4().hex
+    with path.open("xb") as target:
+        copyfileobj(file.file, target)
+    return {"id": path.name, "filename": file.filename, "size": file.size}
 
-### 多文件上传
-
-~~~py
 @app.post("/uploadfiles/")
 async def create_upload_files(files: list[UploadFile]):
     return {"filenames": [file.filename for file in files]}
 ~~~
 
-| API | 含义 |
-| --- | --- |
-| file.filename | 文件名称 |
-| file.size | 文件大小 |
+`file.filename` 由客户端提供，`file.size` 表示字节数。示例使用同步路由完成磁盘写入，上传大小和允许的文件类型需按应用要求另行限制。
 
 ## 请求与响应
 
-~~~py
+~~~python
+from fastapi import Request, Response
+
 @app.get("/info")
-async def demo(request: Request, response: Response):
-    # ---- Request 用法 ----
-    print(request.method)              # GET
-    print(request.url)                 # http://.../demo
-    print(request.headers["host"])     # 请求头
-    print(request.query_params.get("q"))  # ?q=xxx
-    print(request.cookies)             # cookies
-    print(request.client.host)         # 客户端 IP
-    print(await request.json())      # 请求体
-
-    # ---- Response 用法 ----
-    response.status_code = 201
+async def info(request: Request, response: Response):
     response.headers["X-Custom"] = "hello"
-    response.set_cookie("token", "abc", max_age=3600)
-
-    return {"msg": "ok"}
+    response.set_cookie("theme", "light", max_age=3600)
+    return {
+        "method": request.method,
+        "q": request.query_params.get("q"),
+        "client": request.client.host if request.client else None,
+    }
 ~~~
+
+### Request
 
 | API | 说明 |
 |---|---|
@@ -136,12 +138,12 @@ async def demo(request: Request, response: Response):
 | `request.query_params` | 查询参数（`?key=value`） |
 | `request.path_params` | 路径参数 |
 | `request.cookies` | Cookies |
-| `request.client` | 客户端信息，`request.client.host` 取 IP |
+| `request.client` | 客户端信息，可能为空 |
 | `await request.body()` | 原始请求体 bytes |
 | `await request.json()` | 解析请求体为 JSON |
 | `await request.form()` | 表单数据 |
 
-
+### Response
 
 | API | 说明 |
 |---|---|
@@ -151,28 +153,7 @@ async def demo(request: Request, response: Response):
 | `response.set_cookie(key, value, max_age=...)` | 设置 Cookie |
 | `response.delete_cookie(key)` | 删除 Cookie |
 
-~~~py showLineNumbers {1}
-from fastapi.responses import JSONResponse, HTMLResponse, PlainTextResponse, RedirectResponse, FileResponse
-@app.get("/json")
-async def r1():
-    return JSONResponse(content={"a": 1}, status_code=201, headers={"X-K": "v"})
-
-@app.get("/html")
-async def r2():
-    return HTMLResponse(content="<h1>hi</h1>")
-
-@app.get("/text")
-async def r3():
-    return PlainTextResponse(content="hello")
-
-@app.get("/redirect")
-async def r4():
-    return RedirectResponse(url="/json")
-
-@app.get("/file")
-async def r5():
-    return FileResponse("test.txt")
-~~~
+### 指定响应类型
 
 | 类 | 用途 |
 |---|---|
@@ -182,130 +163,114 @@ async def r5():
 | `RedirectResponse(url="...")` | 重定向 |
 | `FileResponse` | 返回文件 |
 
-## 中间件
-使用 `@app.middleware()` 或 `app.add_middleware()` 添加多个中间件时，
-每个新中间件都会包裹已有应用，形成一个栈（先进后出）。
+~~~py showLineNumbers {1}
+from fastapi.responses import JSONResponse, HTMLResponse, PlainTextResponse, RedirectResponse, FileResponse
 
-因此：**后注册的中间件位于更外层，先执行请求前置逻辑，最后执行响应后置逻辑。**
+@app.get("/json")
+async def json_example():
+    return JSONResponse(content={"a": 1}, status_code=200, headers={"X-K": "v"})
 
-即：注册顺序与请求进入顺序相反
+@app.get("/html")
+async def html_example():
+    return HTMLResponse(content="<h1>hi</h1>")
 
-~~~py middlewares/auth.py
-from fastapi import Request
+@app.get("/text")
+async def text_example():
+    return PlainTextResponse(content="hello")
 
-async def auth_middleware(request: Request, call_next):
-    print("进入中间件二")
-    response = await call_next(request)
-    print("中间件二结束")
-    return response
+@app.get("/redirect")
+async def redirect_example():
+    return RedirectResponse(url="/json")
 
+@app.get("/file")
+async def download_example():
+    return FileResponse("test.txt")
 ~~~
 
-~~~py middlewares/log.py
-from fastapi import Request
+`/file` 从应用工作目录读取 `test.txt`，测试前需准备该文件。
 
+## 中间件执行顺序
+
+后注册的中间件位于外层。请求从外向内传递，响应从内向外返回。
+
+~~~python
+@app.middleware("http")
 async def log_middleware(request: Request, call_next):
-    print("进入中间件一")
+    print("进入日志中间件")
     response = await call_next(request)
-    print("中间件一结束")
+    print("离开日志中间件")
     return response
 
+@app.middleware("http")
+async def timing_middleware(request: Request, call_next):
+    from time import perf_counter
+
+    print("开始计时")
+    start = perf_counter()
+    response = await call_next(request)
+    response.headers["X-Elapsed"] = str(perf_counter() - start)
+    print("结束计时")
+    return response
 ~~~
 
+一次正常请求对应以下输出。
 
-~~~py main.py
-app = FastAPI()
-
-app.middleware("http")(log_middleware)
-app.middleware("http")(auth_middleware)
-
-@app.get("/items/")
-async def read_item(limit: int = 10):
-    return limit
+~~~text
+开始计时
+进入日志中间件
+离开日志中间件
+结束计时
 ~~~
 
-返回结果
+## SSE 单向推送
 
-~~~
-进入中间件二
-进入中间件一
-中间件一结束
-中间件二结束
-~~~
+`EventSourceResponse` 将异步生成器产生的值逐条发送给客户端。GET 接口返回商品事件，POST 接口读取 JSON 后按空白切分文本，最后发送 `done` 事件。
 
-## SSE
-~~~py
-class Item(BaseModel):
-    name: str
-    description: str | None
-
-
-items = [
-    Item(name="Plumbus", description="A multi-purpose household device."),
-    Item(name="Portal Gun", description="A portal opening device."),
-    Item(name="Meeseeks Box", description="A box that summons a Meeseeks."),
-]
-
+~~~python
+from collections.abc import AsyncIterable
+from fastapi.sse import EventSourceResponse, ServerSentEvent
 
 @app.get("/items/stream", response_class=EventSourceResponse)
 async def sse_items() -> AsyncIterable[Item]:
-    for item in items:
-        yield item
-~~~
-
-#### 基于POST的SSE
-~~~py
-app = FastAPI()
-
+    yield Item(item_name="键盘", price=199)
+    yield Item(item_name="鼠标", price=99)
 
 class Prompt(BaseModel):
     text: str
 
-
 @app.post("/chat/stream", response_class=EventSourceResponse)
 async def stream_chat(prompt: Prompt) -> AsyncIterable[ServerSentEvent]:
-    words = prompt.text.split()
-    for word in words:
+    for word in prompt.text.split():
         yield ServerSentEvent(data=word, event="token")
     yield ServerSentEvent(raw_data="[DONE]", event="done")
-
-~~~
-## WebSocket
-
-~~~bash
-uv add websockets
 ~~~
 
+浏览器原生 `EventSource` 适用于 GET。POST 接口可用支持流式读取的客户端提交 `{"text":"hello world"}`，预期收到两条 `token` 事件和一条 `done` 事件。
 
-~~~py
-from fastapi import FastAPI, WebSocket
-app = FastAPI()
+## WebSocket 双向通信
+
+~~~python
+from fastapi import WebSocket, WebSocketDisconnect
 
 @app.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket):
     await websocket.accept()
-    while True:
-        data = await websocket.receive_text()
-        await websocket.send_text(f"Message text was: {data}")
+    try:
+        while True:
+            text = await websocket.receive_text()
+            await websocket.send_text(f"收到 {text}")
+    except WebSocketDisconnect:
+        log.info("客户端已断开")
 ~~~
 
-| api | 用途 |
+连接 `ws://127.0.0.1:8000/ws` 并发送 `hello`，服务端返回 `收到 hello`。同一连接可以继续发送消息。
+
+| API | 用途 |
 |---|---|
 | `websocket.accept` | 接受连接 |
 | `websocket.receive_text` | 接收文本消息 |
 | `websocket.send_text` | 发送文本消息 |
-| `WebSocketException` | ws异常 |
+| `WebSocketException` | WebSocket 协议异常 |
 | `WebSocketDisconnect` | 客户端断开连接 |
 
-
-## 生命周期
-
-~~~py
-@asynccontextmanager
-async def lifespan(app: FastAPI):
-    log.info("应用启动成功")
-    yield
-    log.info("应用已关闭")
-
-app = FastAPI(lifespan=lifespan)
-~~~
+[FastAPI 基础教程](https://fastapi.tiangolo.com/zh/tutorial/first-steps/) · [Pydantic 参数校验](/snippets/python/pydantic-validation)

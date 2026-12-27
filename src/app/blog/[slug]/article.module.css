@@ -188,6 +188,7 @@
   border-top: 1px solid var(--rule);
 }
 .footer h2 { margin-bottom: 12px; font: 600 18px/28px var(--serif); }
+.footer nav + nav { margin-top: 28px; }
 .adjacent {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

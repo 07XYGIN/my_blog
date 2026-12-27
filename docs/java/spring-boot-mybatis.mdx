@@ -1,17 +1,29 @@
 ---
-title: 'Spring Boot 与 MyBatis：请求、查询和错误处理'
-description: '搭建请求到数据库的分层链路，串起 DTO 校验、MyBatis XML、分页和正确的 HTTP 错误响应。'
+title: 'Spring Boot 与 MyBatis 用户接口'
+description: '用请求校验、事务和 MyBatis XML 实现用户增删改查，并返回对应的 HTTP 状态码。'
 category: 'Java'
-tags: 'Spring Boot,MyBatis,分页,异常处理'
+tags: 'Spring Boot,MyBatis,参数校验,异常处理'
 date: '2026-08-05'
-readTime: '18 分钟'
+readTime: '13 分钟'
 author: 'Gin'
+type: '教程'
 IS_SHOW: TRUE
 ---
 
-使用 Java 17、Spring Boot 3.5.x、MyBatis Starter 3.0.x 与 MySQL 8，统一包名 `com.example.notes`。
+`POST /users` 接收姓名和年龄。Controller 校验请求体，Service 在事务中执行写入，Mapper 将数据绑定到 SQL。写入成功返回 HTTP 201。
 
-## 环境、依赖与目录
+## 工程与数据库
+
+| 组件 | 示例版本 |
+| --- | --- |
+| Java | 17 |
+| Spring Boot | 3.5.0 |
+| MyBatis Spring Boot Starter | 3.0.5 |
+| MySQL | 8 |
+
+Spring Boot parent 管理 Web、校验和数据库驱动版本。MyBatis Starter 在 `pom.xml` 中单独声明版本，依赖信息可在 [Maven Central](https://central.sonatype.com/) 查阅。
+
+<Details title="pom.xml · Maven 依赖和构建插件">
 
 ```xml title="pom.xml" showLineNumbers
 <project xmlns="http://maven.apache.org/POM/4.0.0"
@@ -67,7 +79,7 @@ IS_SHOW: TRUE
 </project>
 ```
 
-Spring Boot 官方 starter 的版本由 parent 管理，MyBatis 等第三方集成依赖单独选择兼容版本。Starter 3.0.x 用于相应的 Boot 3 环境；升级到 Boot 4 时应整体检查兼容矩阵，不能只换一个依赖版本。可从 [Maven Central](https://central.sonatype.com/) 查找依赖，并优先阅读项目自己的兼容说明。
+</Details>
 
 ```text title="目录结构" showLineNumbers
 src/main/java/com/example/notes/
@@ -84,9 +96,12 @@ src/main/resources/
   mapper/UserMapper.xml
 ```
 
-所有 Java 代码块各自对应一个文件。分页和一对多是后面的增量示例，先让基础链路工作，再选择加入它们。
-
 ```java title="NotesApplication.java" showLineNumbers
+package com.example.notes;
+
+import org.springframework.boot.SpringApplication;
+import org.springframework.boot.autoconfigure.SpringBootApplication;
+
 @SpringBootApplication
 public class NotesApplication {
     // 启动后扫描当前包及其子包中的组件
@@ -95,6 +110,8 @@ public class NotesApplication {
     }
 }
 ```
+
+在启动环境中设置 `DB_URL`、`DB_USER` 和 `DB_PASSWORD`。例如本地 JDBC 连接串为 `jdbc:mysql://localhost:3306/notes`，对应的 `notes` 数据库需提前创建。
 
 ```yaml title="application.yml" showLineNumbers
 spring:
@@ -108,7 +125,7 @@ mybatis:
     map-underscore-to-camel-case: true
 ```
 
-运行前配置 `DB_URL`（如本地 MySQL 的 JDBC URL）、`DB_USER`、`DB_PASSWORD` 并建立数据库。缺失必填环境变量时应启动失败，避免示例密码被误当成部署配置。使用安装好的 Maven 执行 `mvn spring-boot:run`。
+在练习库中执行一次建表语句。此表的字段为 `user_name`、`age`，与 [SQL 基础篇](/blog/sql-basics) 的同名表示例分别使用独立的数据库。
 
 ```sql title="schema.sql：在准备好的练习数据库执行" showLineNumbers
 CREATE TABLE users (
@@ -118,11 +135,15 @@ CREATE TABLE users (
 );
 ```
 
-## 请求参数、DTO 与校验
+## 请求体与字段校验
 
-DTO 是数据传输对象，用于约定层与层之间传递的数据形状；DTO 本身不必带校验，校验来自 Jakarta Validation 等组件。此处用 `record` 减少只读 DTO 的样板代码，MyBatis 3.5.x 支持对应的构造器映射。
+`UserDto` 同时用于接收请求和返回查询结果。新增时 ID 由数据库生成，更新时以请求路径中的 ID 为准。
 
 ```java title="user/UserDto.java" showLineNumbers
+package com.example.notes.user;
+
+import jakarta.validation.constraints.*;
+
 public record UserDto(
         // 请求体由 Controller 的 @Valid 触发这些字段约束
         Long id,
@@ -140,17 +161,29 @@ public record UserDto(
 | `@RequestParam` | 读取查询参数或表单参数，不限于 GET 请求 |
 | `@PathVariable` | 读取路径模板里的变量 |
 | `@RequestBody` | 根据 Content-Type 通过消息转换器读取请求体，常用于 JSON |
-| `@Valid` | 触发嵌套对象的 Bean Validation；只写字段约束不会自动校验请求体 |
+| `@Valid` | 在请求对象上触发 Bean Validation |
 | `@NotNull` / `@NotBlank` | 分别约束非空、非空白字符串 |
 | `@CrossOrigin` | 配置跨域访问策略，允许的来源应与实际调用方对应 |
 
-可变 JavaBean 同样可作 DTO；Lombok 的 `@Data` 会生成访问器、相等比较等方法及所需构造器，但不是任意构造器，也不会自动执行字段校验。这组示例不依赖 Lombok。
+DTO 约定数据结构。`@Valid` 触发对请求对象的校验，`@NotNull` 和取值范围约束共同限定年龄为 0 到 150 的整数。
 
-## Controller、Service 与 Mapper
+## 从接口到 SQL
 
-Controller 负责 HTTP 输入输出；Service 处理业务规则和事务；Mapper 负责 SQL。用构造器明确依赖，单构造器无需额外 `@Autowired`。
+| 层 | 处理内容 |
+| --- | --- |
+| Controller | 读取路径、查询参数或 JSON，设置响应状态 |
+| Service | 检查用户是否存在，控制写事务 |
+| Mapper | 定义参数和返回类型，由 XML 提供 SQL |
+
+### Mapper 接口
 
 ```java title="user/UserMapper.java" showLineNumbers
+package com.example.notes.user;
+
+import org.apache.ibatis.annotations.Mapper;
+import org.apache.ibatis.annotations.Param;
+import java.util.List;
+
 @Mapper
 public interface UserMapper {
     // @Param 的名称对应 XML 中的 #{id} 等参数占位符
@@ -162,7 +195,17 @@ public interface UserMapper {
 }
 ```
 
+### Service 与事务
+
 ```java title="user/UserService.java" showLineNumbers
+package com.example.notes.user;
+
+import com.example.notes.common.BusinessException;
+import java.util.List;
+import org.springframework.http.HttpStatus;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
 @Service
 public class UserService {
     private final UserMapper mapper;
@@ -203,7 +246,19 @@ public class UserService {
 }
 ```
 
+`@Transactional` 通过 Spring 代理拦截调用。同一个对象内部直接调用方法会绕过代理。默认情况下运行时异常会触发回滚，受检异常可通过 `rollbackFor` 配置。
+
+### Controller 路由
+
 ```java title="user/UserController.java" showLineNumbers
+package com.example.notes.user;
+
+import com.example.notes.common.Result;
+import jakarta.validation.Valid;
+import java.util.List;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.bind.annotation.*;
+
 @RestController
 @RequestMapping("/users")
 public class UserController {
@@ -244,11 +299,9 @@ public class UserController {
 }
 ```
 
-例如 `GET /users?name=Gin` 使用查询参数，`GET /users/1` 使用路径参数。新增和更新的 JSON 请求体可写为 `{"userName":"Gin","age":25}`，更新以路径 ID 为准。
+### XML 参数与结果映射
 
-`@Transactional` 通常通过 Spring 代理生效；同类内部直接调用不经过代理的方法不能据此开启新事务。默认会因 `RuntimeException` 回滚，受检异常的回滚策略需要明确配置。
-
-## MyBatis XML 与绑定参数
+`namespace` 对应 Mapper 接口全名，语句 `id` 对应方法名。`userMap` 按 `UserDto` 的构造参数顺序读取列。`mybatis.mapper-locations` 决定 XML 的扫描位置。
 
 ```xml title="mapper/UserMapper.xml" showLineNumbers
 <?xml version="1.0" encoding="UTF-8"?>
@@ -290,15 +343,15 @@ public class UserController {
 </mapper>
 ```
 
-`namespace` 对应 Mapper 接口完整名称，语句 `id` 对应方法名；`mapper-locations` 用来找到 XML。`resultType` 适合简单映射，`resultMap` 可以明确构造参数、别名和嵌套结构。
+`@Param` 为方法参数命名，`#{name}` 将参数值绑定到预编译语句。`${name}` 会直接拼接文本。表名和排序字段等无法绑定的位置，需要从预设选项中选择。
 
-`#{...}` 绑定参数值，`@Param` 只负责给参数命名。`${...}` 直接拼接文本，不能接收未经限制的用户输入；表名、排序字段等不能绑定的位置，应先由代码映射到固定白名单。
+## 响应体和异常处理
 
-## 响应格式与真实 HTTP 状态
-
-响应体里的 `code` 不会改变 HTTP 状态。成功包装保留业务码 `200`，新增接口仍通过 `@ResponseStatus` 返回 HTTP 201；失败通过 `ResponseEntity` 或 MVC 的异常处理机制设置对应 HTTP 状态。
+响应体中的 `code` 表示业务结果。新增成功时 `code` 为 200，HTTP 状态由 `@ResponseStatus` 设置为 201。业务异常的状态由 `ResponseEntity` 设置。
 
 ```java title="common/Result.java" showLineNumbers
+package com.example.notes.common;
+
 public record Result<T>(int code, String message, T data) {
     // data 保留泛型，业务 code 不会自动设置 HTTP 状态
     public static <T> Result<T> success(T data) {
@@ -312,6 +365,10 @@ public record Result<T>(int code, String message, T data) {
 ```
 
 ```java title="common/BusinessException.java" showLineNumbers
+package com.example.notes.common;
+
+import org.springframework.http.HttpStatus;
+
 public class BusinessException extends RuntimeException {
     // 随异常携带 HTTP 状态，交给统一处理器生成响应
     private final HttpStatus status;
@@ -330,9 +387,18 @@ public class BusinessException extends RuntimeException {
 }
 ```
 
-下面继承 `ResponseEntityExceptionHandler`，保留 MVC 对请求体解析、参数类型等标准异常的状态处理，定制校验失败的响应。它不会拦截 Security 过滤器链中的所有认证异常，鉴权页另有对应处理器。
-
 ```java title="common/GlobalExceptionHandler.java" showLineNumbers
+package com.example.notes.common;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.http.*;
+import org.springframework.validation.FieldError;
+import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.bind.annotation.*;
+import org.springframework.web.context.request.WebRequest;
+import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExceptionHandler;
+
 @RestControllerAdvice
 public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
     private static final Logger log = LoggerFactory.getLogger(GlobalExceptionHandler.class);
@@ -362,140 +428,19 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
 }
 ```
 
-`MethodArgumentNotValidException` 主要对应 `@Valid @RequestBody` 等参数对象校验，不能概括为“所有校验错误”；直接参数约束、方法校验和绑定失败可能是其他异常。客户端不应收到内部异常堆栈或数据库错误原文。
+`handleMethodArgumentNotValid` 处理请求对象校验失败，返回第一个字段错误。请求体解析失败、类型不匹配等异常由 MVC 的基础处理器处理。未预期的错误只在服务端记录详情。
 
-## 分页：PageHelper 的作用范围
+## 运行与验证
 
-原生 MyBatis 可以自行写 `LIMIT/OFFSET`。若选择 PageHelper，下面显式注册核心插件，避免把另一代 Boot 的 starter 直接放入当前工程。
+执行 `mvn spring-boot:run`，在空表上依次发送请求。下例假设首次生成的 ID 为 1。
 
-```xml title="pom.xml：额外依赖" showLineNumbers
-<dependency>
-    <groupId>com.github.pagehelper</groupId>
-    <!-- 使用核心插件，随后显式注册 PageInterceptor -->
-    <artifactId>pagehelper</artifactId>
-    <version>6.1.0</version>
-</dependency>
-```
+| 请求 | 请求体或条件 | 预期 HTTP 状态 |
+| --- | --- | --- |
+| `POST /users` | `{"userName":"Gin","age":25}` | 201 |
+| `GET /users?name=Gin` | 按姓名过滤 | 200 |
+| `GET /users/1` | 读取已创建的记录 | 200 |
+| `PUT /users/1` | `{"userName":"Gin","age":151}` | 400 |
+| `DELETE /users/1` | 删除已创建的记录 | 200 |
+| `GET /users/1` | 读取已删除的记录 | 404 |
 
-```java title="config/PageHelperConfig.java" showLineNumbers
-@Configuration
-public class PageHelperConfig {
-    @Bean
-    public PageInterceptor pageInterceptor() {
-        PageInterceptor interceptor = new PageInterceptor();
-        Properties properties = new Properties();
-        properties.setProperty("helperDialect", "mysql"); // 按目标数据库生成分页语法
-        properties.setProperty("reasonable", "false");
-        interceptor.setProperties(properties);
-        return interceptor;
-    }
-}
-```
-
-MyBatis Starter 会把容器中的 MyBatis `Interceptor` 加入会话工厂。若项目已使用 PageHelper starter 或自行构建 `SqlSessionFactory`，不要重复注册。
-
-```java title="user/PageResult.java" showLineNumbers
-public record PageResult<T>(int pageNum, int pageSize, long total, List<T> list) {
-    // total 为符合条件的总条数，list 只包含本页数据
-    public static <T> PageResult<T> from(PageInfo<T> info) {
-        return new PageResult<>(info.getPageNum(), info.getPageSize(),
-                info.getTotal(), info.getList());
-    }
-}
-```
-
-```java title="user/UserPageController.java" showLineNumbers
-@RestController
-@RequestMapping("/users")
-public class UserPageController {
-    private final UserMapper mapper;
-
-    public UserPageController(UserMapper mapper) {
-        this.mapper = mapper;
-    }
-
-    @GetMapping("/page")
-    public Result<PageResult<UserDto>> page(
-            @RequestParam(defaultValue = "1") int pageNum,
-            @RequestParam(defaultValue = "10") int pageSize,
-            @RequestParam(required = false) String name) {
-        if (pageNum < 1 || pageSize < 1 || pageSize > 100) {
-            throw new BusinessException(HttpStatus.BAD_REQUEST, "分页参数不合法");
-        }
-        // 只对紧接着的查询分页，退出作用域后清理线程上下文
-        try (Page<UserDto> ignored = PageHelper.startPage(pageNum, pageSize)) {
-            PageInfo<UserDto> info = new PageInfo<>(mapper.selectByCondition(name));
-            return Result.success(PageResult.from(info));
-        }
-    }
-}
-```
-
-`startPage` 通过当前线程设置分页上下文，紧接着的查询应当正是目标查询；`try-with-resources` 也能在未执行查询或发生异常时清理上下文。此处将参数和调用放在一个短控制器中便于展示；有额外业务规则时把查询放回 Service，不要在分页设置与查询之间插入其他数据库操作。
-
-## 一对多映射与 N+1
-
-一对多关系需要额外的数据结构。以下是基于上面 Mapper 的独立增量：加入订单 DTO 和用户聚合对象、增加 Mapper 方法和 XML，数据库同时提供 `orders` 表。
-
-```java title="user/OrderDto.java" showLineNumbers
-public record OrderDto(Long id, Long userId, BigDecimal amount) {}
-```
-
-```java title="user/UserWithOrders.java" showLineNumbers
-public class UserWithOrders {
-    private Long id;
-    private String userName;
-    private List<OrderDto> orders; // collection 将同一用户的订单映射到这里
-
-    public Long getId() { return id; }
-    public void setId(Long id) { this.id = id; }
-    public String getUserName() { return userName; }
-    public void setUserName(String userName) { this.userName = userName; }
-    public List<OrderDto> getOrders() { return orders; }
-    public void setOrders(List<OrderDto> orders) { this.orders = orders; }
-}
-```
-
-```java title="user/OrderMapper.java" showLineNumbers
-@Mapper
-public interface OrderMapper {
-    // 父查询把用户 ID 交给子查询，返回该用户的全部订单
-    List<OrderDto> selectByUserId(@Param("userId") long userId);
-}
-```
-
-```xml title="mapper/OrderMapper.xml" showLineNumbers
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
-        "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
-<mapper namespace="com.example.notes.user.OrderMapper">
-    <resultMap id="orderMap" type="com.example.notes.user.OrderDto">
-        <!-- 列名与 record 的构造参数按顺序对应 -->
-        <constructor>
-            <idArg column="id" javaType="java.lang.Long"/>
-            <arg column="user_id" javaType="java.lang.Long"/>
-            <arg column="amount" javaType="java.math.BigDecimal"/>
-        </constructor>
-    </resultMap>
-    <select id="selectByUserId" resultMap="orderMap">
-        SELECT id, user_id, amount FROM orders WHERE user_id = #{userId} ORDER BY id
-    </select>
-</mapper>
-```
-
-在 `UserMapper` 增加 `UserWithOrders selectWithOrders(@Param("id") long id);`，在现有 `UserMapper.xml` 的 `mapper` 元素内加入：
-
-```xml title="UserMapper.xml：新增映射和查询" showLineNumbers
-<resultMap id="userWithOrdersMap" type="com.example.notes.user.UserWithOrders">
-    <id property="id" column="id"/>
-    <result property="userName" column="user_name"/>
-    <!-- 以父行 id 执行子查询；批量加载用户时留意 N+1 次查询 -->
-    <collection property="orders" column="id" fetchType="eager"
-                select="com.example.notes.user.OrderMapper.selectByUserId"/>
-</resultMap>
-<select id="selectWithOrders" resultMap="userWithOrdersMap">
-    SELECT id, user_name FROM users WHERE id = #{id}
-</select>
-```
-
-`column="id"` 把父行 ID 交给子查询。这种嵌套查询会在查到一个用户后再查其订单；如果一次加载 N 个用户，会产生 N 次子查询。列表可选择批量加载订单再按用户分组，或使用 JOIN 和嵌套结果映射。JOIN 不会自动消除映射错误，嵌套 `id`、列别名和分页粒度都需要明确；对一对多 JOIN 直接分页，截取的可能是连接行而不是完整用户。
+JSON 请求需设置 `Content-Type: application/json`。分页与订单查询见 [MyBatis 分页与一对多映射](/blog/mybatis-pagination)，认证失败的处理见 [Spring Security 与 JWT](/blog/spring-security-jwt)。

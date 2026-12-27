@@ -1,29 +1,16 @@
 ---
-title: '在 Aura 中学习 AI Agent（1）：状态与工作流'
-description: '从 AI 陪伴场景出发，理解 LangGraph 如何用状态、节点和条件路由组织一次可追踪的 Agent 对话。'
+title: 'Aura 的对话状态与工具路由'
+description: '以天气查询为例，用 LangGraph 定义共享字段、分支条件和工具返回值。'
 category: 'Agent'
 tags: 'Aura,AI Agent,LangGraph,状态机'
 date: '2026-10-19'
-readTime: '8 分钟'
+readTime: '5 分钟'
 author: 'Gin'
+type: '原理解析'
 IS_SHOW: TRUE
 ---
 
-做普通聊天功能时，一次请求通常只有一条直线：接收消息、调用模型、返回答案。开始做 Aura 之后，流程里逐渐出现了更多判断：这句话是否需要调用工具？是否应该读取长期记忆？工具执行失败后要继续回答，还是先重试？
-
-当这些判断全部塞进一个函数，代码很快就会变成层层嵌套的 `if`。LangGraph 提供了另一种思路：把 Agent 看成一个围绕共享状态运行的工作流。
-
-## 从一次对话开始
-
-先把一次 Agent 对话拆成三个阶段：
-
-<Steps>
-  <Step title="分析请求">读取用户消息，判断是否需要外部工具。</Step>
-  <Step title="执行动作">需要工具时获取信息；不需要时跳过这一步。</Step>
-  <Step title="组织回答">结合消息和工具结果，生成最终回复。</Step>
-</Steps>
-
-它对应的流程并不是固定直线，而是包含一次条件分支：
+一次对话有两条执行路径。普通消息直接进入回复节点，需要外部数据的消息先经过工具节点。本例用关键词模拟路由，用固定文本模拟工具返回值。
 
 ```mermaid
 flowchart LR
@@ -34,34 +21,41 @@ flowchart LR
   REPLY --> END([结束])
 ```
 
-这里的关键变化是：我们不再追踪“代码执行到了哪一行”，而是关心“当前处于哪个节点，状态中已经有什么”。
+## 运行环境
 
-## 状态是工作流的共同语言
+Python 3.10+。以下四个文件放在同一目录，示例无需模型密钥。
 
-示例使用 Python 3.10+、LangGraph 1.x 与 `langchain-core` 1.x，不需要模型密钥。先运行 `uv add "langgraph>=1,<2" "langchain-core>=1,<2"`，把下面四个文件放在同一目录，再运行 `uv run python main.py`。
+~~~bash
+uv add "langgraph>=1,<2" "langchain-core>=1,<2"
+~~~
 
-状态负责在节点之间传递数据。最小示例只保留三个字段：
+## State 状态字段
 
 ```python title="state.py" showLineNumbers
+from typing import Annotated, TypedDict
+from langchain_core.messages import AnyMessage
+from langgraph.graph.message import add_messages
+
 class AgentState(TypedDict):
     messages: Annotated[list[AnyMessage], add_messages] # 按消息 ID 合并新增与更新
     needs_tool: bool
     tool_result: str
 ```
 
-`messages` 使用 `add_messages` 作为 reducer。没有相同 ID 的新消息会追加；相同 ID 的消息会更新已有条目，而不是简单覆盖整个列表。
+| 字段 | 类型 | 用途 |
+| --- | --- | --- |
+| `messages` | `list[AnyMessage]` | 保存输入和回复 |
+| `needs_tool` | `bool` | 决定本轮是否执行工具节点 |
+| `tool_result` | `str` | 将本轮查询结果传给回复节点 |
 
-`needs_tool` 是本轮路由需要的临时判断，`tool_result` 则保存工具节点产生的结果。
+`add_messages` 追加新消息，并按 ID 更新已有消息。数据库连接等运行依赖通过运行上下文传入。
 
-<Callout type="tip" title="状态设计原则">
-只把后续节点确实需要的数据放进状态。数据库连接、客户端实例等运行依赖更适合通过依赖注入或运行配置传递，而不是塞进可持久化状态。
-</Callout>
-
-## 节点只完成一件事
-
-每个节点接收当前状态，并返回需要更新的部分：
+## 节点与返回值
 
 ```python title="nodes.py" showLineNumbers
+from langchain_core.messages import AIMessage
+from state import AgentState
+
 def analyze_request(state: AgentState):
     # 节点只返回本次变更的字段，由图合并回状态
     question = str(state["messages"][-1].content)
@@ -77,18 +71,25 @@ def call_tool(state: AgentState):
 
 def reply(state: AgentState):
     if state.get("tool_result"):
-        content = f"我参考了工具结果：{state['tool_result']}"
+        content = state["tool_result"]
     else:
-        content = "这个问题不需要调用工具，我可以直接回答。"
+        content = "当前请求无需调用工具。"
 
     return {"messages": [AIMessage(content=content)]}
 ```
 
-## 用条件边决定下一步
+`reply` 根据 `tool_result` 是否为空选择回复内容。复用会话状态时，如果本轮跳过工具，上一轮的结果可能仍保留在状态中。因此 `analyze_request` 每次都先清空该字段。
 
-路由函数不处理业务，只根据状态返回下一节点的名字：
+## 条件路由
+
+`route_after_analysis` 读取 `needs_tool` 并返回目标节点。两个分支最终都进入 `reply`。
 
 ```python title="graph.py" showLineNumbers
+from typing import Literal
+from langgraph.graph import StateGraph, START, END
+from state import AgentState
+from nodes import analyze_request, call_tool, reply
+
 def route_after_analysis(
     state: AgentState,
 ) -> Literal["tool", "reply"]:
@@ -111,9 +112,12 @@ builder.add_edge("reply", END)
 agent = builder.compile()
 ```
 
-运行时只需要提供初始状态：
+## 运行与验证
 
 ```python title="main.py" showLineNumbers
+from langchain_core.messages import HumanMessage
+from graph import agent
+
 result = agent.invoke({ # 初始化每个状态字段，交给图依次执行节点
     "messages": [HumanMessage(content="帮我查询上海天气")],
     "needs_tool": False,
@@ -123,18 +127,11 @@ result = agent.invoke({ # 初始化每个状态字段，交给图依次执行节
 print(result["messages"][-1].content)
 ```
 
-如果把问题换成“解释一下什么是状态机”，路由会直接进入 `reply`；包含“查询”时，则会先经过 `tool`。同一张图能够描述两条执行路径。
+执行 `uv run python main.py`，替换输入消息可验证两条路径。
 
-## 回到 Aura，我学到了什么
+| 输入 | 执行顺序 | 预期结果 |
+| --- | --- | --- |
+| 帮我查询上海天气 | analyze → tool → reply | 回复包含模拟查询结果 |
+| 解释一下什么是状态机 | analyze → reply | 跳过工具节点 |
 
-### 1. 工作流比提示词更容易定位问题
-
-提示词只能告诉模型应该做什么，状态图还能说明程序实际走了哪条路径。回答异常时，可以先确认是路由判断错误、工具结果错误，还是最终回复节点没有正确使用上下文。
-
-### 2. 节点边界决定后续扩展成本
-
-如果“读取记忆、调用工具、生成回复”全在一个节点里，后续很难单独重试或观测。拆成明确节点后，可以分别记录耗时、错误和输入输出，也更容易为某一步增加降级策略。
-
-### 3. 状态需要克制
-
-最开始很容易把所有中间变量都放进状态。这样虽然方便，却会让持久化数据变大，也让节点之间产生隐式依赖。状态应该描述工作流需要共享的事实，而不是充当全局变量容器。
+该路由仅匹配关键词。若输入中包含“查询”但实际无需检索，仍会触发工具分支。更多路由方式见 [条件边与子图](/blog/langgraph-routing)。

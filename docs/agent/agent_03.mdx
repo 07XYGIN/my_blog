@@ -1,25 +1,22 @@
 ---
-title: '文本切割与知识库'
-description: '读取 PDF / Word / MD / TXT / JSON，按格式选择切分策略，向量化后存入 pgvector，搭建可检索的知识库'
+title: '文档切分与 pgvector 知识库'
+description: '读取 PDF、Word、Markdown、TXT 和 JSON，保留来源信息并按批次写入向量库。'
 category: 'Agent'
 tags: 'LLM,Vector,RAG,LangChain'
 date: '2026-11-30'
-readTime: '20 分钟'
+readTime: '12 分钟'
 author: 'Gin'
+type: '教程'
 IS_SHOW: TRUE
 ---
 
-## 整体流程
-
-搭建知识库，本质上是把一堆文件变成"可以按语义搜索的文本块"：
+知识库以文本块为检索单位。每个块保留原文、来源信息和向量，检索结果可据此定位到文件、页码或章节。
 
 ~~~text
 文件(PDF/Word/MD/TXT/JSON) → 读取文本 → 切分成块 → 向量化 → 存入 pgvector → 检索
 ~~~
 
-这篇文章按这个顺序走一遍。其中最容易被忽略、但对效果影响最大的是**切分**这一步。
-
-先安装依赖：
+## 依赖
 
 ~~~bash
 pip install pypdf python-docx langchain-core langchain-text-splitters langchain-ollama "psycopg[binary]"
@@ -28,16 +25,16 @@ pip install pypdf python-docx langchain-core langchain-text-splitters langchain-
 pip install langchain-experimental
 ~~~
 
-注意 Word 要装的是 `python-docx`，不是 `docx`。另外数据库需要提前安装好 pgvector 扩展。
+本地向量服务需先下载 `paraphrase-multilingual`。数据库与模型配置见 [文本向量与 pgvector 检索](/blog/agent_02)。
 
-## 读取不同格式文件的文本
+## 读取文件
 
 <Tabs defaultValue="pdf">
   <TabsList>
-    <TabsTrigger value="pdf">pdf</TabsTrigger>
-    <TabsTrigger value="word">word</TabsTrigger>
-    <TabsTrigger value="txt">txt / md</TabsTrigger>
-    <TabsTrigger value="json">json</TabsTrigger>
+    <TabsTrigger value="pdf">PDF</TabsTrigger>
+    <TabsTrigger value="word">Word</TabsTrigger>
+    <TabsTrigger value="txt">TXT / MD</TabsTrigger>
+    <TabsTrigger value="json">JSON</TabsTrigger>
   </TabsList>
   <TabsContent value="pdf">
 
@@ -55,6 +52,8 @@ for i, page in enumerate(reader.pages):
     text = page.extract_text() or ""   # 扫描件提取不到文字，会得到空字符串
     print(i + 1, len(text))
 ~~~
+
+扫描件需要先做文字识别。双栏、表格和重复页眉可能改变提取顺序。
 
   </TabsContent>
   <TabsContent value="word">
@@ -76,18 +75,18 @@ for table in doc.tables:
 text = "\n".join(paragraphs + table_rows)
 ~~~
 
-这种读法会丢失"表格在文档中的位置"，表格内容统一追加在段落之后。对知识库来说通常够用，要保留顺序需要遍历文档的底层 XML。
+该写法先读取段落，再追加表格行。需要保留原始顺序时，应按文档元素顺序遍历。
 
   </TabsContent>
   <TabsContent value="txt">
 
 ~~~py
-# 一定要写 encoding，Windows 默认是 GBK，读 UTF-8 文件会乱码或报错
+# 示例文件采用 UTF-8 编码
 with open(r"example.txt", "r", encoding="utf-8") as f:
     content = f.read()
 ~~~
 
-Markdown 就是纯文本，读法完全一样。
+Markdown 同样按 UTF-8 文本读取，标题层级在切分阶段处理。
 
   </TabsContent>
   <TabsContent value="json">
@@ -102,31 +101,21 @@ with open(r"example.json", "r", encoding="utf-8") as f:
   </TabsContent>
 </Tabs>
 
-## 文本切分
+## 切分策略
 
-读出来的文本不能整篇直接丢进向量库，要先切成块，原因有两个：
+单块长度受嵌入模型输入上限约束。块过长可能混入多个主题，块过短则可能丢失限定条件。
 
-1. 向量化模型对输入长度有上限，太长的文本放不进去。
-2. 块越大，里面混进的无关内容越多，检索的精度就越低。
+| 策略 | 切分依据 | 适用内容 |
+| --- | --- | --- |
+| 固定长度 | 字符数或 token 数 | 等长片段、基准测试 |
+| 递归切分 | 依次尝试段落、句子、字符 | 普通文本 |
+| 按结构切分 | 标题、页码、JSON 层级 | Markdown、PDF、结构化数据 |
+| 重叠窗口 | 保留上一块结尾的一段文本 | 跨段落的连续描述 |
+| 语义切分 | 相邻句子的向量差异 | 主题边界不明显的长文 |
 
-所以切块要在**检索精准度**和**语义完整度**之间做取舍：
+### 字符、段落与标题
 
-- chunk 越大，噪音越多，语义越不精准，检索精度低；但语义更完整
-- chunk 越小，噪音越少，语义越精准，检索精度高；但语义更容易被切碎
-
-### 常见的切分策略
-
-| 策略 | 怎么切 | 👍 优点 | 👎 缺点 | 适合场景 |
-| ---- | ---- | ---- | ---- | ---- |
-| **固定长度** | 按字符数或 Token 数，到点就断 | 简单、速度快，结果可预期 | 容易拦腰截断句子，破坏语义；也可能切出过大块 | 日志、代码这类对语义不敏感的文本；也可作为效果对比基线 |
-| **递归切分** | 按分隔符优先级依次尝试（段落 → 句子 → 标点 → 字符），切到尺寸达标为止 | 顺着文档自然结构切，语义相对完整，块大小灵活 | 文本缺少规范分隔符时，效果明显下滑 | **默认首选**，适合报告、文章等大多数规整文档 |
-| **语义切分** | 用 embedding 计算相邻句子的相似度，在相似度骤降的话题转折处切分 | 块内语义连贯性最好，切分质量高 | 需要额外调用 embedding，成本更高；效果依赖向量模型 | 语义完整性要求高的场景：学术论文、法律文件 |
-| **结构感知** | 读取文档自带结构（Markdown / HTML 标题）划分逻辑块 | 和文档原有组织对齐，边界清晰准确 | 依赖规范格式，没有结构标记时失效 | Markdown、网页等结构清晰的文档 |
-| **滑动窗口** | 固定窗口大小，相邻块设置重叠（例如 20%） | 前后文衔接紧密，避免边界信息丢失 | 重复内容多，占用更多存储与算力 | 一般不单独使用，常叠加在其他策略之上 |
-
-### 用 LangChain 实现
-
-这五种策略 LangChain 都有现成的类，不需要手写：
+下例使用 600 字符的递归切分上限和 80 字符的重叠长度。中文文本可将句号、问号等标点加入分隔符列表。
 
 ~~~py
 from langchain_text_splitters import (
@@ -135,7 +124,10 @@ from langchain_text_splitters import (
     MarkdownHeaderTextSplitter,
 )
 
-# 1. 固定长度
+text = "检索按距离排序。每个文本块保留来源信息。" * 40
+md_text = "# 文档检索\n## 切分\n" + text
+
+# 固定长度
 fixed = CharacterTextSplitter(
     separator="",       # 空字符串：任意位置都可以断开
     chunk_size=200,     # 每块最大 200 字符
@@ -143,16 +135,15 @@ fixed = CharacterTextSplitter(
 )
 fixed_chunks = fixed.split_text(text)
 
-# 2 + 5. 递归切分 + 滑动窗口（chunk_overlap 就是窗口重叠）
+# 按分隔符递归切分
 recursive = RecursiveCharacterTextSplitter(
     chunk_size=600,
     chunk_overlap=80,
-    # 中文要把中文标点加进分隔符，否则只会按换行和空格切
     separators=["\n\n", "\n", "。", "！", "？", "；", "，", " ", ""],
 )
 recursive_chunks = recursive.split_text(text)
 
-# 4. 结构感知（返回的是带标题 metadata 的 Document 列表，不是字符串）
+# 按标题切分，返回带有标题元数据的 Document 列表
 md = MarkdownHeaderTextSplitter(
     headers_to_split_on=[("#", "h1"), ("##", "h2"), ("###", "h3")],
     strip_headers=False,   # 切出的文本是否保留标题
@@ -160,7 +151,9 @@ md = MarkdownHeaderTextSplitter(
 md_chunks = md.split_text(md_text)
 ~~~
 
-语义切分需要额外安装 `langchain-experimental`，并传入一个 Embeddings 对象：
+### 按语义切分
+
+`SemanticChunker` 需要额外计算句子向量，处理时间随句子数增加。以下片段沿用上例的 `text`。
 
 ~~~py
 from langchain_experimental.text_splitter import SemanticChunker
@@ -170,20 +163,13 @@ embeddings = OllamaEmbeddings(model="paraphrase-multilingual")
 
 semantic = SemanticChunker(
     embeddings,
-    # 默认只按英文的 . ? ! 断句，中文必须改成包含中文标点的正则
+    # 同时识别中文和英文的句末标点
     sentence_split_regex=r"(?<=[。！？.!?])\s*",
 )
 semantic_chunks = semantic.split_text(text)
 ~~~
 
-语义切分有两点要留意：
-
-- 它要为每个句子算 embedding，文档一大，耗时和成本明显高于其他几种。
-- 它的部分版本依赖已经停止维护的 `langchain-community`，运行时可能看到 DeprecationWarning。
-
-## 按文件格式选策略
-
-格式不同，天然结构不同，切法也应该不同：
+## 统一读取接口
 
 | 格式 | 读取方式 | 推荐切分 | 说明 |
 | ---- | ---- | ---- | ---- |
@@ -193,16 +179,10 @@ semantic_chunks = semantic.split_text(text)
 | Markdown | 直接读文本 | 先按标题切，再递归切长段 | 标题层级保存在 metadata 里 |
 | JSON | `json.load` | `RecursiveJsonSplitter` | 按结构切，不会把键值对从中间截断 |
 
-几个经验值（需要用自己的真实问题评估后再微调）：
+`load_and_split(path)` 返回 `Document` 列表。`page_content` 保存文本，`metadata` 保存来源信息。将以下代码保存为 `loader.py`。
 
-- 中文问答场景，chunk_size 取 400 到 800 字符，overlap 取 10% 到 15% 左右。
-- PDF 是最大的坑：双栏、表格、页眉页脚、扫描件，`pypdf` 都处理不好。对质量要求高时，可以先用专门的解析工具转成 Markdown，再按 Markdown 切。
-- 语义切分先不急着上，用上面的对比脚本比较一下，差别不明显就不值得多花成本。
+<Details title="loader.py · 按文件扩展名选择切分器">
 
-## 统一的读取与切分函数
-
-把读取和切分合并成一个函数，输入文件路径，输出带 metadata 的 `Document` 列表。这里的 `Document` 只是个容器：文本放 `page_content`，来源、页码、标题层级放 `metadata`，这样检索出结果后才知道它出自哪里。
-<Details title="详细代码">
 ~~~py
 import json
 from pathlib import Path
@@ -268,11 +248,11 @@ def load_and_split(path: str) -> list[Document]:
 
     if suffix == ".json":
         data = json.loads(p.read_text(encoding="utf-8"))
-        # convert_lists=True：把列表转成字典后再切，避免出现超过上限的大块
+        # 先将列表转为按下标索引的字典，再递归切分
         pieces = json_splitter.split_text(json_data=data, convert_lists=True)
         return [
             Document(
-                # 重新 dumps 一次，保证中文以原文保存，而不是 \uXXXX 转义
+                # 存储原始中文字符
                 page_content=json.dumps(json.loads(piece), ensure_ascii=False),
                 metadata=base_meta,
             )
@@ -281,10 +261,24 @@ def load_and_split(path: str) -> list[Document]:
 
     raise ValueError(f"暂不支持的文件格式: {suffix}")
 ~~~
-</Details>
-## 向量化并存入 pgvector
 
-### 建表
+</Details>
+
+## 批量入库
+
+### 检查向量维度
+
+~~~py
+from langchain_ollama import OllamaEmbeddings
+
+embeddings = OllamaEmbeddings(model="paraphrase-multilingual")  # 需要先 ollama pull
+dim = len(embeddings.embed_query("测试"))
+print(dim)
+~~~
+
+### 创建数据表
+
+列类型 `vector(768)` 中的数字应与 `dim` 一致。
 
 ~~~sql
 CREATE EXTENSION IF NOT EXISTS vector;
@@ -299,25 +293,17 @@ CREATE TABLE IF NOT EXISTS knowledge_chunks (
 );
 ~~~
 
-`vector(768)` 里的数字要和你用的 embedding 模型输出维度一致。不确定的话，先调用一次模型，看返回向量的长度：
+### 写入文本块
 
-~~~py
-from langchain_ollama import OllamaEmbeddings
-
-embeddings = OllamaEmbeddings(model="paraphrase-multilingual")  # 需要先 ollama pull
-dim = len(embeddings.embed_query("测试"))
-print(dim)
-~~~
-
-### 批量入库
-
-每批 100 块向量化后一起写入，减少请求次数：
+在环境变量 `DB_URI` 中设置 PostgreSQL 连接串。下例复用前面的 `embeddings`，每批处理 100 个文本块。重复执行前需检查同一来源是否已经入库。
 
 ~~~py
 import json
+import os
 import psycopg
+from loader import load_and_split
 
-conn = psycopg.connect("postgresql://用户名:密码@localhost:5432/数据库名")
+conn = psycopg.connect(os.environ["DB_URI"])
 
 def ingest(path: str, batch_size: int = 100):
     chunks = load_and_split(path)
@@ -353,9 +339,9 @@ def ingest(path: str, batch_size: int = 100):
 ingest("example.pdf")
 ~~~
 
-### 检索
+## 检索与索引
 
-`<=>` 是余弦距离，越小越相似，用 `1 - 距离` 就是相似度：
+`<=>` 计算余弦距离。按距离升序查询，返回值 `score` 为 `1 - 距离`。示例复用写入阶段的数据库连接。
 
 ~~~py
 def search(query: str, k: int = 5):
@@ -374,9 +360,11 @@ def search(query: str, k: int = 5):
 
 for content, meta, score in search("这份文档讲了什么"):
     print(f"{score:.3f}", meta.get("source"), content[:60])
+
+conn.close()
 ~~~
 
-数据量大了以后，可以给向量列建索引加速检索（几千条以内不建也很快）：
+需要近似检索时，可为同一距离运算符创建 HNSW 索引。
 
 ~~~sql
 CREATE INDEX ON knowledge_chunks USING hnsw (embedding vector_cosine_ops);

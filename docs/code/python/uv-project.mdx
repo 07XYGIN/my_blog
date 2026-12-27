@@ -1,11 +1,18 @@
 ---
-title: '用 uv 创建和运行 Python 项目'
-description: '初始化项目、固定 Python 版本、同步依赖，并通过 uv run 使用项目环境。'
+title: 'uv 创建与运行 Python 项目'
+description: '初始化项目、指定 Python 版本、同步依赖并运行脚本。'
 language: 'powershell'
 tags: 'Python,uv,环境管理'
 date: '2026-08-10'
+type: '操作教程'
+preview: '初始化项目 | 固定 Python 版本 | 同步依赖 | 运行脚本'
+relatedPosts: 'agent_01,sqlalchemy,spider'
 IS_SHOW: TRUE
 ---
+
+## 创建项目
+
+PowerShell 环境需已安装 uv。最后一条命令输出 Python 版本与解释器路径。
 
 ```powershell title="创建项目并运行 Python" showLineNumbers
 uv init my-project --python 3.11
@@ -15,11 +22,18 @@ uv sync # 按项目依赖与锁文件同步虚拟环境
 uv run python -c "import sys; print(sys.version); print(sys.executable)"
 ```
 
-## 项目与解释器
+| 命令 | 作用 |
+| --- | --- |
+| `uv init` | 创建项目和 `pyproject.toml` |
+| `uv python pin 3.11` | 将首选版本写入 `.python-version` |
+| `uv sync` | 根据项目配置和锁文件同步环境 |
+| `uv run` | 在项目环境中执行命令 |
 
-适用 Python 3.10+，上面使用已安装的 uv，在 PowerShell 中运行。`uv init` 创建项目配置；`uv python pin 3.11` 写入 `.python-version`；`uv sync` 根据项目依赖创建或同步 `.venv`。
+`pyproject.toml` 的 `requires-python` 声明支持的版本范围。修改首选版本时需同时检查该范围。
 
-`.python-version` 表示优先使用的解释器版本，`pyproject.toml` 中的 `requires-python` 表示项目支持的版本范围。修改前者不会自动修改后者；要确认两个范围相容。
+## 维护依赖
+
+在项目根目录执行。`uv add` 同时更新依赖声明和锁文件。
 
 ```powershell title="维护项目依赖" showLineNumbers
 # 在已有项目根目录运行
@@ -28,9 +42,7 @@ uv sync
 uv run python main.py
 ```
 
-`uv add` 更新依赖声明与锁文件；`uv sync` 让本机环境与项目锁定的依赖一致。`uv run` 使用项目环境执行命令，通常不需要先手动激活。
-
-## 只创建虚拟环境
+## 单独创建虚拟环境
 
 ```powershell title="不创建项目配置的虚拟环境" showLineNumbers
 uv venv .venv
@@ -40,6 +52,10 @@ python --version
 deactivate
 ```
 
-`uv venv` 只负责环境，不会替代项目的依赖声明。Windows 的 PowerShell 使用 `Activate.ps1`；cmd 使用 `.venv\Scripts\activate.bat`；macOS 和 Linux 通常使用 `source .venv/bin/activate`。
+| 终端 | 激活命令 |
+| --- | --- |
+| PowerShell | `.\.venv\Scripts\Activate.ps1` |
+| cmd | `.venv\Scripts\activate.bat` |
+| Bash / Zsh | `source .venv/bin/activate` |
 
-若 PowerShell 不允许执行激活脚本，可以直接使用 `uv run`，或调用 `.\.venv\Scripts\python.exe`。
+PowerShell 限制脚本执行时，可直接运行 `.\.venv\Scripts\python.exe`。

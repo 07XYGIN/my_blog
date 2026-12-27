@@ -1,0 +1,100 @@
+---
+title: 'Spring Boot 配置雪花 ID'
+description: '用 Hutool 生成长整型 ID，配置实例编号，并在 JSON 接口中以字符串传递 ID。'
+category: 'Java'
+tags: 'Java,Spring Boot,Hutool,雪花ID'
+date: '2026-08-05'
+readTime: '3 分钟'
+author: 'Gin'
+type: '教程'
+IS_SHOW: TRUE
+---
+
+雪花 ID 由时间、实例编号和序列号组成。同一时间段内，实例编号用于区分不同的生成器，序列号用于区分同一生成器产生的多个 ID。
+
+## 依赖与实例编号
+
+示例基于 [Spring Boot 用户接口工程](/blog/spring-boot-mybatis)，ID 生成过程无需连接 Redis。将 `hutool-core` 加入 `pom.xml` 的 `dependencies`。
+
+~~~xml title="pom.xml"
+<dependency>
+    <groupId>cn.hutool</groupId>
+    <artifactId>hutool-core</artifactId>
+    <version>5.8.47</version>
+</dependency>
+~~~
+
+```yaml title="application.yml 中的 ID 配置" showLineNumbers
+id:
+  snowflake:
+    worker-id: ${SNOWFLAKE_WORKER_ID} # 同一 ID 空间中，每个实例使用不同编号组合
+    datacenter-id: ${SNOWFLAKE_DATACENTER_ID}
+```
+
+| 环境变量 | 含义 | 本例取值范围 |
+| --- | --- | --- |
+| `SNOWFLAKE_WORKER_ID` | 工作节点编号 | 0 到 31 |
+| `SNOWFLAKE_DATACENTER_ID` | 数据中心编号 | 0 到 31 |
+
+在同一 ID 空间内，同时运行的实例必须使用不同的编号组合。例如两个实例可以分别使用 `(0, 1)` 和 `(1, 1)`。两个环境变量都需要在启动前设置。
+
+## 复用生成器
+
+```java title="src/main/java/com/example/notes/SnowflakeConfig.java" showLineNumbers
+package com.example.notes;
+
+import cn.hutool.core.lang.Snowflake;
+import cn.hutool.core.util.IdUtil;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+
+@Configuration
+public class SnowflakeConfig {
+    @Bean
+    public Snowflake snowflake(
+            @Value("${id.snowflake.worker-id}") long workerId,
+            @Value("${id.snowflake.datacenter-id}") long datacenterId) {
+        if (workerId < 0 || workerId > 31 || datacenterId < 0 || datacenterId > 31) {
+            throw new IllegalArgumentException("雪花实例编号必须在 0 到 31 之间");
+        }
+        return IdUtil.getSnowflake(workerId, datacenterId); // 单例复用同一个序列生成器
+    }
+}
+```
+
+Spring 默认将该 Bean 注册为单例。业务服务通过构造器注入同一个生成器，使连续调用共享内部序列。
+
+```java title="src/main/java/com/example/notes/IdentifierService.java" showLineNumbers
+package com.example.notes;
+
+import cn.hutool.core.lang.Snowflake;
+import org.springframework.stereotype.Service;
+
+@Service
+public class IdentifierService {
+    private final Snowflake snowflake;
+
+    public IdentifierService(Snowflake snowflake) {
+        this.snowflake = snowflake;
+    }
+
+    public String nextId() {
+        return Long.toString(snowflake.nextId()); // 字符串避免 JavaScript Number 丢失精度
+    }
+}
+```
+
+## JSON 接口中的精度
+
+JavaScript 的 `Number` 最大安全整数为 `9007199254740991`。超过该范围的 ID 作为 JSON 数字传输时，前端解析可能丢失精度。数据库可使用 `BIGINT`，接口 DTO 使用 `String`。
+
+~~~json
+{"id":"9223372036854775807"}
+~~~
+
+## 时钟与唯一性
+
+实例重启、编号复用和时钟回拨都可能影响 ID 生成。需要统一管理编号分配，监测时钟同步和生成失败。发生回拨时，生成器可能等待或抛出异常，调用方应保留失败信息。
+
+雪花 ID 大体随时间增长，跨实例的严格业务顺序需要单独维护。访问记录时仍需校验用户权限。只需要随机标识时，Java 标准库提供 `UUID.randomUUID().toString()`。

@@ -840,11 +840,15 @@ button {
   padding: 6px 0;
 }
 .prose-content code:not(pre code) {
-  font-family: "JetBrains Mono", ui-monospace, monospace;
-  font-size: 14px;
-  padding: 2px 5px;
-  border-radius: 4px;
-  background: var(--surface-container);
+  font-family: var(--mono);
+  font-size: max(0.8125rem, 0.9em);
+  font-weight: 500;
+  color: var(--teal);
+  background: var(--accent-soft);
+  padding: 0.1em 0.34em;
+  border-radius: 0.25em;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
   overflow-wrap: anywhere;
 }
 .prose-content [data-slot="tabs-list"] {

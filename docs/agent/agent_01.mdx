@@ -1,35 +1,32 @@
 ---
-title: '从对话到 Agent：原生 SDK、记忆与 MCP'
-description: '用 OpenAI 兼容接口理解消息历史、流式回复、工具调用循环和 MCP 会话的完整生命周期。'
+title: 'Python SDK 多轮对话、工具调用与 MCP'
+description: '保存完整对话轮次，处理一批工具请求，通过 MCP 会话发现并调用外部工具。'
 category: 'Agent'
 tags: 'LLM,Memory,ToolCalling,MCP'
 date: '2026-11-04'
-readTime: '18 分钟'
+readTime: '13 分钟'
 author: 'Gin'
+type: '教程'
 IS_SHOW: TRUE
 ---
 
-一个能聊天的程序怎样变成能完成任务的 Agent？先不引入框架，直接看消息在客户端、模型和工具之间怎样流动。
-
-本文包含三个独立脚本：保存对话的聊天程序、本地工具调用、通过 MCP 接入工具。它们可以分别运行，不需要把整篇代码拼成一个文件。框架层的简化放在 [LangChain](/blog/langchain)，工作流与恢复执行放在 [LangGraph](/blog/langgraph)。
+Chat Completions 接口接收消息列表。客户端维护对话历史、执行工具，并把工具结果加入下一次请求。
 
 ## 环境与配置
 
-示例使用 Python 3.11+、OpenAI Python SDK 的 Chat Completions 接口，以及 MCP Python SDK 1.x 的客户端 API。安装命令在各脚本前给出，正式项目应在验证后提交 uv.lock。
+Python 3.11+。`chat.py`、`tools_demo.py`、`mcp_demo.py` 为独立脚本，共用以下环境变量。
 
-在运行脚本的终端中设置以下环境变量：
+~~~sh
+uv add openai
+~~~
 
 | 变量 | 用途 |
 | --- | --- |
 | OPENAI_API_KEY | 模型服务的 API key |
 | OPENAI_MODEL | 服务商提供的模型名称 |
-| OPENAI_BASE_URL | 可选；使用兼容服务时填写其接口地址 |
+| OPENAI_BASE_URL | 可选，使用兼容服务时填写其接口地址 |
 
-SDK 从进程环境读取配置，不会自动加载 .env 文件。
-
-## 消息历史：把聊天变成多轮对话
-
-Chat Completions 的每次请求都由客户端提供上下文。API 不会因为同一段 Python 程序再次发请求，就自动记住上一轮。
+## 多轮对话
 
 | role | 职责 |
 | --- | --- |
@@ -38,19 +35,27 @@ Chat Completions 的每次请求都由客户端提供上下文。API 不会因�
 | assistant | 模型回复，也可能包含工具调用请求 |
 | tool | 外部程序执行工具后的结果 |
 
-普通文本聊天的历史是一组交替出现的 user 和 assistant 消息。system 单独生成，可以在每轮请求时更新。
+每次请求由系统消息、历史消息和当前输入组成。只有流正常结束后，客户端才将本轮提问与完整回复成对写入文件。
 
-### 完整脚本：流式聊天与本地记忆
+| 文件 | 内容 | 更新时机 |
+| --- | --- | --- |
+| `chat-history.json` | 交替出现的用户消息和模型回复 | 每轮成功后写入 |
+| `user-memory.json` | 已确认的背景信息 | 手动维护，每轮请求前读取 |
 
-先安装依赖：
+`user-memory.json` 与脚本放在同一目录。缺失时按空数组处理，已有文件需符合以下格式。
 
-~~~sh
-uv add openai
+~~~json title="user-memory.json"
+["用户正在学习 Python", "回答优先给出简短示例"]
 ~~~
 
-下面是独立的 chat.py。程序只在流正常完成后写入一对 user / assistant 消息；失败时保留旧历史，下一轮不会带上一段只有用户输入、没有有效回复的半成品。
+<Details title="chat.py · 流式输出与历史记录">
 
 ~~~python title="chat.py" showLineNumbers
+import json
+import os
+from pathlib import Path
+from openai import OpenAI
+
 HISTORY_FILE = Path(__file__).with_name("chat-history.json")
 MEMORY_FILE = Path(__file__).with_name("user-memory.json")
 
@@ -144,20 +149,13 @@ if __name__ == "__main__":
     main()
 ~~~
 
-运行 uv run chat.py。在脚本同目录手动创建 user-memory.json，例如：
+</Details>
 
-~~~json title="user-memory.json"
-["用户正在学习 Python", "回答优先给出简短示例"]
-~~~
+使用 `uv run chat.py` 启动。历史文件先写入临时文件，再替换原文件。输入 `exit` 或 `quit` 退出。
 
-文件不存在时按空数组处理；已经存在时也会正常读取。每轮请求都重建 system 消息，因此下次提问就会使用修改后的事实。JSON 损坏会明确报错，不会静默清空原文件。
+### 非流式响应与用量
 
-chat-history.json 保存逐轮消息，user-memory.json 保存手动确认的背景事实。
-
-
-### 片段：非流式调用与用量
-
-下面的片段依赖聊天脚本中已经定义的 client、model 和 messages，展示非流式请求怎样取得完整文本。若替换原来的流式逻辑，保存历史时应使用这里的 text。
+在 `chat.py` 的 `main` 函数中构造完 `messages` 后，可改用下面的非流式调用直接读取回复和 token 用量。
 
 ~~~python
 reply = client.chat.completions.create(model=model, messages=messages)
@@ -169,19 +167,7 @@ if reply.usage:
     print("总 token：", reply.usage.total_tokens)
 ~~~
 
-流式片段不能一边输出一边忘掉全文，否则下一轮历史里缺少 assistant 回复。end="" 负责连续显示文字；它与最后将完整回复写回历史是两件事。
-
-用量由服务商返回，不能拿 chunk 数量当作 token 数。缓存命中、推理内容等属于服务商相关字段，不应假设每个响应都提供。
-
-## Tool Calling：模型提出请求，程序执行
-
-工具调用包含三项契约：
-
-1. schema 描述允许调用的函数及参数。
-2. assistant 消息记录本次 tool_calls。
-3. 每个调用都对应一条携带 tool_call_id 的 tool 结果消息。
-
-必须先加入包含 tool_calls 的 assistant 消息，再加入对应的 tool 消息。一次回复可能请求多个工具，程序应处理整批调用，而不是只处理第一项。
+## 工具调用
 
 ~~~mermaid
 flowchart LR
@@ -193,11 +179,18 @@ flowchart LR
   CHECK -->|否| ANSWER[返回最终回复]
 ~~~
 
-### 完整脚本：有步数上限的工具循环
+1. `tools` 声明函数名和参数结构。
+2. 客户端将包含 `tool_calls` 的模型消息加入历史。
+3. 遍历本轮全部调用，按名称查找函数并解析参数。
+4. 将每个结果作为一条 `tool` 消息写回，`tool_call_id` 对应原调用 ID。
 
-下面的 tools_demo.py 与 chat.py 相互独立，依赖仍然只有 openai。天气函数明确返回模拟数据，不会访问天气服务。
+<Details title="tools_demo.py · 本地模拟天气工具">
 
 ~~~python title="tools_demo.py" showLineNumbers
+import json
+import os
+from openai import OpenAI
+
 def get_weather(city: str) -> str:
     if not isinstance(city, str) or not city.strip():
         raise ValueError("city 必须是非空字符串")
@@ -263,37 +256,44 @@ if __name__ == "__main__":
     main()
 ~~~
 
-字典负责把工具名映射到真实函数，schema 本身不会执行任何代码。JSON 解码、未知工具名和参数错误都转换成工具结果，让调用与结果保持配对。这个脚本只运行一轮；如果扩展成长期会话，还要在 API 请求失败时明确处理未完成轮次。
+</Details>
 
-步数上限限制的是模型调用轮数，不等于超时或金额预算。真实服务还需要为外部调用设置超时，并按工具性质决定是否需要用户确认。
+运行 `uv run tools_demo.py`。模拟函数不请求天气服务。未知工具、参数错误和执行异常也需返回对应的工具结果。循环上限仅限制模型调用轮数，外部请求的超时需单独设置。
 
-### ReAct 与这个循环的关系
+### ReAct 与 Tool Calling
 
-ReAct 把推理、行动和外部观察交替组织起来。上述循环提供了行动与结果回传的执行骨架，可以承载这种组织方式。
+ReAct 将动作与执行结果交替组织成循环。Tool Calling 提供结构化的函数名、参数和调用 ID。程序可直接依据这些字段判断执行状态。图实现见 [LangGraph 工具调用循环](/blog/langgraph-routing#工具调用循环)。
 
-但不能把任何响应的 content 都解释成模型的内部推理。工具调用前可能没有可见文本，服务商的推理字段也不统一。业务系统应依赖结构化调用和工具结果判断执行状态，不要解析一段“Thought”文字来决定权限。
+## MCP 工具发现与执行
 
-CoT 主要描述推理过程的组织；ReAct 加入与环境交互的观察结果。两者都不是新的网络 API，Tool Calling 才是本例与模型交换工具请求的接口机制。
-
-## MCP：改变工具来源，保留调用循环
-
-MCP 是连接工具和数据服务的协议。客户端先建立会话、发现工具，再把 MCP 工具转换为模型支持的 schema。模型依旧产生 Tool Calling 请求，由客户端分发到 MCP session。
-
-MCP server 可以是本地子进程，也可以是远程服务；本节使用 stdio 启动本地时间服务。
-
-### 完整脚本：连接、发现、执行与关闭
-
-在运行该脚本的同一个 uv 项目中安装：
+MCP 客户端通过会话发现外部工具。模型请求中使用工具别名，执行时由客户端将别名映射回会话和原始工具名。
 
 ~~~sh
 uv add openai "mcp>=1.23,<2" "mcp-server-time==2026.1.26"
 ~~~
 
-这里固定使用依赖 MCP 1.x 的时间服务版本。较新的 mcp-server-time 可能已经要求 MCP 2，不能只升级服务包而保留旧客户端。验证后保留 uv.lock，在其他环境使用 uv sync --locked 重建同一组依赖。
+示例使用 MCP Python SDK 1.x，通过 stdio 启动本地时间服务。依赖版本由 `uv.lock` 固定。
 
-下面的 mcp_demo.py 是独立脚本。API key 和模型名沿用前面的环境变量，执行 uv run mcp_demo.py。
+| 接口或字段 | 作用 |
+| --- | --- |
+| `session.initialize()` | 初始化会话 |
+| `list_tools(cursor=...)` | 分页读取工具，下一页游标为 `nextCursor` |
+| `inputSchema` | 转为模型接口的参数定义 |
+| `session.call_tool(...)` | 在原始会话中执行指定工具 |
+| `AsyncExitStack` | 按注册顺序的逆序关闭会话、传输和客户端 |
+
+<Details title="mcp_demo.py · 连接本地时间服务">
 
 ~~~python title="mcp_demo.py" showLineNumbers
+import asyncio
+import json
+import os
+import sys
+from contextlib import AsyncExitStack
+from mcp import ClientSession, StdioServerParameters
+from mcp.client.stdio import stdio_client
+from openai import AsyncOpenAI
+
 async def main() -> None:
     services = {
         "time": StdioServerParameters(
@@ -375,20 +375,10 @@ if __name__ == "__main__":
     asyncio.run(main())
 ~~~
 
-这里有几处容易被省略、却决定示例是否可靠的细节：
+</Details>
 
-- Python SDK 的工具 schema 字段是 inputSchema；不要自行改成 input_schema。
-- 工具可能分页返回，因此按 nextCursor 继续发现。
-- 模型看到的是本地生成的别名，分发时再还原原工具名。多个服务存在同名工具时不会互相覆盖。
-- schemas 和 routes 属于本次 main 调用，不是退出后还持有旧连接的全局变量。
-- AsyncExitStack 依次接管客户端、传输和会话，退出时逆序关闭。连接、使用和退出都在同一个异步任务内完成。
+运行 `uv run mcp_demo.py`。工具列表、别名映射和会话的生命周期保持一致。多轮异步程序中，阻塞式终端输入可通过 `asyncio.to_thread` 读取。
 
-本地工具与 MCP 工具也能共用分发器：本地分支调用 Python 函数，MCP 分支等待 session.call_tool。异步客户端里不要直接加入同步阻塞请求；命令行多轮输入如需放在异步循环中，可以用 await asyncio.to_thread(input, "你：")。
+## 参考资料
 
-## 如何检查自己的实现
-
-先验证不依赖网络的部分：已有记忆文件是否能读取，流式回复是否完整写回历史，未知工具和错误参数能否得到配对的 tool 消息。
-
-再验证文本流、单工具和多工具请求，最后接入 MCP。
-
-参考：[OpenAI 工具调用指南](https://developers.openai.com/api/docs/guides/function-calling)、[OpenAI Python SDK](https://github.com/openai/openai-python)、[MCP Python SDK](https://github.com/modelcontextprotocol/python-sdk)、[MCP 时间服务](https://github.com/modelcontextprotocol/servers/tree/main/src/time)。
+[工具调用指南](https://developers.openai.com/api/docs/guides/function-calling) · [OpenAI Python SDK](https://github.com/openai/openai-python) · [MCP Python SDK](https://github.com/modelcontextprotocol/python-sdk) · [MCP 时间服务](https://github.com/modelcontextprotocol/servers/tree/main/src/time)

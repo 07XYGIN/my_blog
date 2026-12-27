@@ -1,0 +1,195 @@
+---
+title: 'LangChain 运行配置、回调与重试'
+description: '用 RunnableConfig 调整单次请求，切换模型，记录耗时并配置重试与限流。'
+category: 'Agent'
+tags: 'LangChain,Runnable,回调,重试,限流'
+date: '2026-08-10'
+readTime: '6 分钟'
+author: 'Gin'
+type: '知识笔记'
+IS_SHOW: TRUE
+---
+
+模型构造参数定义默认行为。`config` 仅作用于当前调用及其子调用。以下代码使用 [ChatOpenAI 配置](/blog/langchain#安装与配置) 中的 `model`。
+
+## RunnableConfig 字段
+
+| 字段 | 作用 |
+| --- | --- |
+| `tags` | 标签列表，用于过滤和分组追踪记录，会传给所有子调用 |
+| `metadata` | 自定义元数据，值需要能被 JSON 序列化，会传给所有子调用 |
+| `callbacks` | 回调处理器，用于监控耗时、token 等 |
+| `run_name` | 这次调用在追踪记录里显示的名称 |
+| `max_concurrency` | `batch` 时的最大并行数 |
+| `recursion_limit` | 限制递归调用次数 |
+| `configurable` | 运行时可调的参数，也常用来放 `session_id` 之类的业务标识 |
+| `run_id` | 这次调用的唯一 ID，不传则自动生成 |
+
+```py title="config_basic.py"
+from llm import model
+
+resp = model.invoke(
+    "你好",
+    config={
+        "run_name": "greeting",
+        "tags": ["demo", "greeting"],
+        "metadata": {"user_id": "u1"},
+    },
+)
+```
+
+`with_config` 将常用配置绑定到新的 Runnable。调用链中的子组件会继承标签，也可以添加自己的标签。
+
+```py title="with_config.py"
+from llm import model
+
+tagged_model = model.with_config(tags=["chat"], run_name="chat_model")
+tagged_model.invoke("你好")  # 每次调用都自带标签和名称
+```
+
+## 在调用时切换参数和模型
+
+`configurable_fields` 指定允许覆盖的字段，调用时通过 `configurable` 传值。
+
+```py title="configurable_fields.py"
+from llm import model
+
+from langchain_core.runnables import ConfigurableField
+
+configurable_model = model.configurable_fields(
+    temperature=ConfigurableField(
+        id="llm_temperature",
+        name="采样温度",
+        description="数值越大输出越发散",
+    )
+)
+
+# 默认参数
+configurable_model.invoke("写一句宣传口号")
+
+# 调用时覆盖
+configurable_model.invoke(
+    "写一句宣传口号",
+    config={"configurable": {"llm_temperature": 1.0}},
+)
+```
+
+`configurable_alternatives` 为不同模型分配名称。将示例模型名替换为服务端可用的标识。
+
+```py title="configurable_alternatives.py"
+from langchain_openai import ChatOpenAI
+from langchain_core.runnables import ConfigurableField
+
+fast = ChatOpenAI(model="your-fast-model")    # 快速模型
+smart = ChatOpenAI(model="your-smart-model")  # 备选模型
+
+switchable = fast.configurable_alternatives(
+    ConfigurableField(id="tier"),
+    default_key="fast",
+    smart=smart,
+)
+
+switchable.invoke("你好")  # 使用 fast
+switchable.invoke("你好", config={"configurable": {"tier": "smart"}})  # 使用 smart
+```
+
+## 回调与数据处理
+
+| 目的 | 手段 |
+| --- | --- |
+| 监控耗时、token | 回调处理器 `BaseCallbackHandler` |
+| 调用前后处理数据 | `RunnableLambda` 加 `\|` 组合 |
+| 失败重试、备用模型 | `with_retry`、`with_fallbacks` |
+| 控制请求速率 | `InMemoryRateLimiter` |
+
+### 记录耗时
+
+按 `run_id` 保存开始时间，避免并发调用互相覆盖。
+
+```py title="callback.py"
+from llm import model
+
+import time
+from langchain_core.callbacks import BaseCallbackHandler
+from langchain_core.outputs import LLMResult
+
+
+class TimingHandler(BaseCallbackHandler):
+    def __init__(self):
+        self.starts: dict = {}
+
+    def on_chat_model_start(self, serialized, messages, *, run_id, **kwargs):
+        self.starts[run_id] = time.perf_counter()
+
+    def on_llm_error(self, error, *, run_id, **kwargs):
+        self.starts.pop(run_id, None)
+
+    def on_llm_end(self, response: LLMResult, *, run_id, **kwargs):
+        cost = time.perf_counter() - self.starts.pop(run_id)
+        message = response.generations[0][0].message  # 聊天模型的结果带有 message
+        print(f"耗时 {cost:.2f}s，用量 {message.usage_metadata}")
+
+
+model.invoke("你好", config={"callbacks": [TimingHandler()]})
+```
+
+### 输入脱敏
+
+`RunnableLambda` 在请求发给模型前处理文本，`StrOutputParser` 处理返回值。
+
+```py title="redact.py"
+from llm import model
+
+import re
+from langchain_core.runnables import RunnableLambda
+from langchain_core.output_parsers import StrOutputParser
+
+def redact_phone(text: str) -> str:
+    return re.sub(r"1[3-9]\d{9}", "[手机号]", text)
+
+safe_chain = RunnableLambda(redact_phone) | model | StrOutputParser()
+print(safe_chain.invoke("我的手机号是 13812345678，帮我写一封自我介绍邮件"))
+```
+
+## 重试和备用模型
+
+```py title="retry_fallback.py"
+from llm import model
+from langchain_openai import ChatOpenAI
+
+backup = ChatOpenAI(model="your-backup-model")  # 备用模型标识
+
+reliable = model.with_retry(
+    stop_after_attempt=3,
+    wait_exponential_jitter=True,  # 指数退避，并加入随机抖动
+).with_fallbacks([backup])
+
+reliable.invoke("你好")
+```
+
+| 配置 | 生效范围 |
+| --- | --- |
+| `max_retries` | 模型客户端内部的请求重试 |
+| `with_retry` | 当前 Runnable 或整条链 |
+| `with_fallbacks` | 主调用失败后依次尝试备用 Runnable |
+
+两层重试同时启用会增加实际请求次数和等待时间。
+
+## 请求限流
+
+```py title="rate_limit.py"
+import os
+from langchain_openai import ChatOpenAI
+
+from langchain_core.rate_limiters import InMemoryRateLimiter
+
+limiter = InMemoryRateLimiter(
+    requests_per_second=0.5,  # 平均每 2 秒一次请求
+    check_every_n_seconds=0.1,
+    max_bucket_size=5,        # 允许的突发请求数
+)
+
+limited_model = ChatOpenAI(model=os.environ["OPENAI_MODEL"], rate_limiter=limiter)
+```
+
+`InMemoryRateLimiter` 仅在当前进程内生效。Agent 的 `before_model`、`wrap_tool_call` 等中间件由 `create_agent` 管理。

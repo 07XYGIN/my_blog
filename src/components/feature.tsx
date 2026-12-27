@@ -1,8 +1,15 @@
-import type { ReactNode } from "react";
-import Link from "next/link";
-import styles from "./catalog.module.css";
+import type { ReactNode } from 'react';
+import Link from 'next/link';
+import styles from './catalog.module.css';
 
-export function Feature({ label, meta, title, href, description, children }: {
+export function Feature({
+  label,
+  meta,
+  title,
+  href,
+  description,
+  children,
+}: {
   label: string;
   meta: ReactNode;
   title: string;
@@ -13,11 +20,13 @@ export function Feature({ label, meta, title, href, description, children }: {
   return (
     <section className={styles.feature}>
       <div className={styles.byline}>
-        <span className={styles.kicker}>Featured · {label}</span>
+        <span className={styles.kicker}>Featured{label && ` · ${label}`}</span>
         {meta}
       </div>
       <article>
-        <h1><Link href={href}>{title}</Link></h1>
+        <h1>
+          <Link href={href}>{title}</Link>
+        </h1>
         <p>{description}</p>
         <div className={styles.actions}>{children}</div>
       </article>

@@ -1,0 +1,166 @@
+---
+title: 'LangChain 提示词模板与结构化输出'
+description: '插入历史消息和示例，动态生成系统提示词，按 Pydantic 模型解析返回值。'
+category: 'Agent'
+tags: 'LangChain,Prompt,Pydantic,结构化输出'
+date: '2026-08-10'
+readTime: '7 分钟'
+author: 'Gin'
+type: '知识笔记'
+IS_SHOW: TRUE
+---
+
+`ChatPromptTemplate` 将变量填入消息模板。需要限定返回字段和类型时，使用 `with_structured_output`。
+
+示例从 [模型配置](/blog/langchain#安装与配置) 的 `llm.py` 导入 `model`。
+
+## 提示词类型
+
+| 写法 | 适用场景 |
+| --- | --- |
+| 静态 `SystemMessage` | 固定人设，一次性脚本 |
+| `ChatPromptTemplate` | 需要变量、需要复用 |
+| `FewShotChatMessagePromptTemplate` | 用示例约束格式和风格 |
+| `partial` 传可调用对象 | 时间、随机数等每次都要重新计算的值 |
+| 函数构造 `SystemMessage` | 提示词内容依赖运行时数据，有分支逻辑 |
+
+## 模板变量与历史消息
+
+`MessagesPlaceholder("history", optional=True)` 接收一组历史消息。未传入 `history` 时跳过该位置。`StrOutputParser` 将最终消息转换为字符串。
+
+```py title="prompt_template.py"
+from llm import model
+
+from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
+from langchain_core.output_parsers import StrOutputParser
+
+prompt = ChatPromptTemplate.from_messages([
+    ("system", "你是{role}，请用{language}回答，不超过{limit}字。"),
+    MessagesPlaceholder("history", optional=True),
+    ("human", "{question}"),
+])
+
+messages = prompt.invoke({
+    "role": "Java 面试官",
+    "language": "中文",
+    "limit": 100,
+    "question": "说说 HashMap 的扩容机制",
+}).to_messages()
+
+# 用 | 串成链：提示词 → 模型 → 字符串解析
+chain = prompt | model | StrOutputParser()
+print(chain.invoke({
+    "role": "Java 面试官",
+    "language": "中文",
+    "limit": 100,
+    "question": "说说 HashMap 的扩容机制",
+}))
+```
+
+## Few-shot 示例
+
+将输入与期望输出写成成对的消息，放在待处理文本之前。下例限定情绪标签为 `positive`、`negative` 和 `neutral`。
+
+```py title="few_shot.py"
+from llm import model
+from langchain_core.output_parsers import StrOutputParser
+from langchain_core.prompts import ChatPromptTemplate
+
+from langchain_core.prompts import FewShotChatMessagePromptTemplate
+
+examples = [
+    {"input": "今天特别开心", "output": "positive"},
+    {"input": "服务太差了", "output": "negative"},
+]
+
+few_shot = FewShotChatMessagePromptTemplate(
+    examples=examples,
+    example_prompt=ChatPromptTemplate.from_messages([
+        ("human", "{input}"),
+        ("ai", "{output}"),
+    ]),
+)
+
+prompt = ChatPromptTemplate.from_messages([
+    ("system", "判断情绪，只输出 positive、negative 或 neutral"),
+    few_shot,
+    ("human", "{input}"),
+])
+
+print((prompt | model | StrOutputParser()).invoke({"input": "一般般吧"}))
+```
+
+## 动态系统消息
+
+当前时间可通过 `partial` 延迟计算。提示词取决于用户级别时，用函数构造 `SystemMessage`。
+
+```py title="dynamic_prompt.py"
+from llm import model
+from langchain_core.prompts import ChatPromptTemplate
+
+from datetime import datetime
+from langchain.messages import SystemMessage, HumanMessage
+
+# 写法一：给模板变量传一个可调用对象，每次格式化时才求值
+prompt = ChatPromptTemplate.from_messages([
+    ("system", "你是技术助手。当前时间：{now}"),
+    ("human", "{question}"),
+]).partial(now=lambda: datetime.now().strftime("%Y-%m-%d %H:%M"))
+
+# 写法二：用普通函数根据运行时数据构造 SystemMessage
+def build_system_prompt(user: dict) -> SystemMessage:
+    if user.get("level") == "beginner":
+        style = "多举例，少用术语"
+    else:
+        style = "直接给结论和底层原理"
+    return SystemMessage(f"你是技术助手。回答风格：{style}。")
+
+user = {"name": "小明", "level": "beginner"}
+resp = model.invoke([build_system_prompt(user), HumanMessage("讲讲 Runnable")])
+```
+
+## 结构化输出
+
+将 `Review` 传给 `with_structured_output`。解析成功后，返回对象可直接读取 `summary`、`emotion` 和 `keywords`。
+
+```py title="structured_output.py"
+from llm import model
+
+from typing import Literal
+from pydantic import BaseModel, Field
+
+
+class Review(BaseModel):
+    """对一段用户评价的分析结果"""
+
+    summary: str = Field(description="一句话概括")
+    emotion: Literal["positive", "neutral", "negative"] = Field(description="整体情绪")
+    keywords: list[str] = Field(description="不超过 3 个关键词")
+
+
+structured_model = model.with_structured_output(Review)
+
+result = structured_model.invoke("这家店的面很好吃，就是等位太久了")
+print(type(result).__name__)  # Review，是 Pydantic 对象，不是字典
+print(result.summary)
+print(result.emotion)
+print(result.keywords)
+```
+
+### 原始消息与解析错误
+
+下例沿用上面的 `Review`。`include_raw=True` 同时返回模型消息、解析结果和错误信息。
+
+```py title="structured_options.py"
+# 1. 同时拿到原始消息和解析结果，便于排查解析失败
+structured_model = model.with_structured_output(Review, include_raw=True)
+out = structured_model.invoke("这家店的面很好吃，就是等位太久了")
+print(out["parsed"])         # Review 对象，解析失败时为 None
+print(out["parsing_error"])  # 解析异常，成功时为 None
+print(out["raw"].usage_metadata)
+
+# 2. 指定底层实现方式
+structured_model = model.with_structured_output(Review, method="function_calling")
+```
+
+服务端需支持所选的结构化输出方式。使用兼容接口时，可按服务能力选择 `json_schema`、`function_calling` 或 `json_mode`。

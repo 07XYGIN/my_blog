@@ -74,18 +74,91 @@
   transform: translateX(4px);
 }
 
-.columns {
-  gap: 48px;
+.notes {
   scroll-margin-top: 65px;
 }
 
-.columns, .projects {
+.columns {
+  gap: 48px;
+}
+
+.feature + .columns, .projects {
   padding-top: 40px;
 }
 
 .columns > div {
   grid-column: span 8;
   min-width: 0;
+}
+
+.filterBar {
+  display: grid;
+  gap: 10px;
+  padding-bottom: 20px;
+  border-bottom: 1px solid var(--rule);
+  margin-bottom: 24px;
+}
+
+.filterRow {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 8px 16px;
+  align-items: start;
+}
+
+.filterLabel, .results {
+  font: 400 12px/32px var(--sans);
+  color: var(--ink-muted);
+}
+
+.choices, .results, .results button {
+  display: flex;
+  align-items: center;
+}
+
+.choices {
+  flex-wrap: wrap;
+  gap: 4px;
+  grid-column: 2 / -1;
+}
+
+.choices:has(+ .results) {
+  grid-column-end: 3;
+}
+
+.choices button {
+  color: var(--ink-muted);
+  font: 500 14px/20px var(--sans);
+  padding: 6px 10px;
+  border-radius: 6px;
+  transition: color 150ms var(--ease), background-color 150ms var(--ease);
+}
+
+.choices button:hover {
+  background: var(--paper-warm);
+  color: var(--ink);
+}
+
+.choices button[aria-pressed="true"] {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.results {
+  min-height: 32px;
+  gap: 12px;
+  white-space: nowrap;
+}
+
+.results button {
+  color: var(--accent);
+  gap: 3px;
+}
+
+.results button:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 
 .filter {
@@ -341,6 +414,31 @@
 }
 
 @media (max-width: 767px) {
+  .filterBar {
+    gap: 12px;
+    margin-bottom: 18px;
+    padding-bottom: 16px;
+  }
+
+  .filterRow {
+    grid-template-columns: 1fr auto;
+    gap: 3px 8px;
+  }
+
+  .results {
+    grid-area: 1 / 2;
+  }
+
+  .choices, .choices:has(+ .results) {
+    grid-column: 1 / -1;
+    gap: 3px;
+  }
+
+  .choices button {
+    font-size: 13px;
+    padding: 7px 8px;
+  }
+
   .feature, .project {
     grid-template-columns: minmax(0, 1fr);
     gap: 16px;
@@ -363,7 +461,7 @@
     line-height: 1.75;
   }
 
-  .columns, .projects {
+  .feature + .columns, .projects {
     padding-top: 28px;
   }
 
@@ -395,6 +493,19 @@
 }
 
 @media (max-width: 370px) {
+  .choices, .choices:has(+ .results) {
+    gap: 2px;
+  }
+
+  .choices button {
+    padding-inline: 4px;
+  }
+
+  .note .metadata {
+    gap: 4px 6px;
+    font-size: 11px;
+  }
+
   .filter {
     flex-wrap: wrap;
   }
@@ -406,4 +517,9 @@
   .scroll {
     width: 100%;
   }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rows { animation: none; }
+  .choices button { transition: none; }
 }

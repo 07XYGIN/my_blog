@@ -1,13 +1,16 @@
 ---
-title: '编写与配置函数装饰器'
-description: '用不定参数转发调用，通过 wraps 保留函数信息，并理解带配置装饰器的三层结构。'
+title: 'Python 函数装饰器'
+description: '转发位置参数和关键字参数，保留原函数的名称、返回值与文档。'
 language: 'python'
 tags: 'Python,装饰器,args,kwargs'
 date: '2026-08-10'
+type: '代码片段'
 IS_SHOW: TRUE
 ---
 
 ```python title="decorator_demo.py" showLineNumbers
+from functools import wraps
+
 def log_calls(func):
     @wraps(func) # 保留原函数名称、文档和 __wrapped__ 引用
     def wrapper(*args, **kwargs):
@@ -23,9 +26,17 @@ print(create_user("gin", 18, city="Shanghai", vip=True))
 print(create_user.__name__)
 ```
 
-## 不定参数与调用转发
+## 装饰器的调用方式
 
-适用 Python 3.10+，仅使用标准库。`*args` 收集位置参数为元组，`**kwargs` 收集关键字参数为字典；它们的名称是惯例，参数并不要求属于同一种类型。
+`@log_calls` 等价于 `create_user = log_calls(create_user)`。调用 `create_user(...)` 时先执行 `wrapper`，再调用原函数。
+
+| 写法 | 作用 |
+| --- | --- |
+| `def wrapper(*args, **kwargs)` | 将位置参数收集为元组，关键字参数收集为字典 |
+| `return func(*args, **kwargs)` | 展开参数并返回原函数的执行结果 |
+| `@wraps(func)` | 保留名称、文档和 `__wrapped__` 引用 |
+
+## 不定参数
 
 ```python title="variable_arguments.py" showLineNumbers
 def concat(*strings: str) -> str:
@@ -42,17 +53,13 @@ print(concat("a", "b"))
 print(request_summary("https://example.com", method="POST", timeout=5))
 ```
 
-定义函数时，星号负责收集参数；调用 `func(*args, **kwargs)` 时，星号把已有元组和字典展开回原来的调用形式。
+## 带参数的装饰器
 
-## 装饰器与返回值
-
-`@log_calls` 等价于在定义后执行 `create_user = log_calls(create_user)`。装饰器接收原函数，返回包装函数，在不修改原函数主体的情况下添加调用前后的工作。
-
-包装函数应返回原函数的结果，避免原有调用方得到 `None`。`@wraps(func)` 保留名称、文档等元信息，也提供对被包装函数的引用。这里用打印演示调用过程；实际日志应按字段选择要记录的参数。
-
-## 带配置的三层结构
+`log_with_options` 接收日志配置，`decorator` 接收原函数，`wrapper` 在每次调用时执行。
 
 ```python title="configured_decorator.py" showLineNumbers
+from functools import wraps
+
 def log_with_options(**options):
     # 外层收配置，中层收函数，内层在每次调用时执行
     def decorator(func):
@@ -70,4 +77,4 @@ def run_task() -> str:
 print(run_task())
 ```
 
-外层接收配置，中层接收函数，内层处理每次调用。外层与中层通常在定义函数时执行，内层在调用时执行。示例只配置日志标签，不包含重试或延迟行为；包装 `async def` 时，需要改用异步包装函数并 `await` 原函数。
+异步函数使用 `async def wrapper` 和 `return await func(*args, **kwargs)`。记录调用参数时需排除敏感字段。
